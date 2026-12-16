@@ -24,7 +24,7 @@ jobs:
   build:
     name: Build (Release)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Checkout plugin
@@ -50,7 +50,7 @@ jobs:
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "Building against ASF $ver"
 
-      - name: Checkout ArchiSteamFarm
+      - name: Checkout ArchiSteamFarm (exact tag)
         uses: actions/checkout@v7
         with:
           repository: JustArchiNET/ArchiSteamFarm
@@ -86,6 +86,13 @@ jobs:
           -PluginDll "ASFBotSocial/bin/Release/net10.0/ASFBotSocial.dll"
           -ExpectedAsfVersion "${{ steps.asf.outputs.version }}"
           -AsfCheckoutPath "ArchiSteamFarm"
+
+      - name: Smoke load with official ASF (no accounts)
+        shell: pwsh
+        run: >
+          ./.github/scripts/Smoke-AsfPluginLoad.ps1
+          -PluginDll "ASFBotSocial/bin/Release/net10.0/ASFBotSocial.dll"
+          -ExpectedAsfVersion "${{ steps.asf.outputs.version }}"
 
       - name: Upload Release DLL
         uses: actions/upload-artifact@v7

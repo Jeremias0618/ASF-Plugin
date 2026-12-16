@@ -1,18 +1,28 @@
 name: Plugin Release
 
+# Recovery / packaging path for an existing tag.
+# Resolves the tag BEFORE checkout and builds that exact commit so a manual run
+# never attaches a build of main tip to a historical tag.
+#
+# Primary publishing after merge is release-on-bump.yml.
+# Use this workflow to:
+# - attach ASFBotSocial.zip to an incomplete release
+# - re-validate a complete release (exits successfully without duplicating)
+
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to package (e.g. v1.1.51). Leave empty when triggered by tag push."
-        required: false
+        description: "Existing tag to package (e.g. v1.1.51)"
+        required: true
         type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: plugin-release-${{ inputs.tag }}
+  cancel-in-progress: false
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
@@ -21,65 +31,132 @@ env:
 
 jobs:
   release:
-    name: Pack and publish GitHub Release
+    name: Pack tag and publish/repair release
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    if: github.event_name != 'pull_request'
+    timeout-minutes: 40
+    if: github.event_name == 'workflow_dispatch'
 
     steps:
-      - name: Checkout plugin
-        uses: actions/checkout@v7
-        with:
-          show-progress: false
-
-      - name: Resolve ASF target version
-        id: asf
+      - name: Resolve tag to commit
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          ver="$(sed -n 's/.*<ASFTargetVersion>\([^<]*\)<\/ASFTargetVersion>.*/\1/p' Directory.Build.props | head -n1)"
-          if [[ -z "$ver" ]]; then
-            echo "::error::ASFTargetVersion not found in Directory.Build.props"
+          tag="${{ inputs.tag }}"
+          tag="${tag#refs/tags/}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$tag' must look like vX.Y.Z"
             exit 1
           fi
-          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid ASFTargetVersion '$ver'"
-            exit 1
-          fi
-          echo "version=$ver" >> "$GITHUB_OUTPUT"
-          echo "Packaging plugin for ASF $ver"
 
-      - name: Checkout ArchiSteamFarm
+          sha="$(gh api "repos/${{ github.repository }}/git/ref/tags/${tag}" --jq .object.sha)"
+          # Annotated tags point at a tag object; resolve to the commit.
+          type="$(gh api "repos/${{ github.repository }}/git/ref/tags/${tag}" --jq .object.type)"
+          if [[ "$type" == "tag" ]]; then
+            sha="$(gh api "repos/${{ github.repository }}/git/tags/${sha}" --jq .object.sha)"
+          fi
+          if [[ -z "$sha" || "$sha" == "null" ]]; then
+            echo "::error::Could not resolve tag $tag to a commit"
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Resolved $tag → $sha"
+
+      - name: Checkout tag commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.meta.outputs.sha }}
+          fetch-depth: 0
+          show-progress: false
+
+      - name: Read versions from checked-out commit
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' ASFBotSocial/ASFBotSocial.csproj | head -n1)"
+          asf="$(sed -n 's/.*<ASFTargetVersion>\([^<]*\)<\/ASFTargetVersion>.*/\1/p' Directory.Build.props | head -n1)"
+          expected_tag="v${plugin}"
+          if [[ "$expected_tag" != "${{ steps.meta.outputs.tag }}" ]]; then
+            echo "::error::Tag ${{ steps.meta.outputs.tag }} does not match plugin Version $plugin at SHA ${{ steps.meta.outputs.sha }}"
+            exit 1
+          fi
+          if [[ ! "$asf" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid ASFTargetVersion '$asf'"
+            exit 1
+          fi
+          echo "plugin=$plugin" >> "$GITHUB_OUTPUT"
+          echo "asf=$asf" >> "$GITHUB_OUTPUT"
+
+      - name: Validate existing release
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ steps.meta.outputs.tag }}"
+          sha="${{ steps.meta.outputs.sha }}"
+
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            echo "No release for $tag — will create one with ZIP."
+            exit 0
+          fi
+
+          assets="$(gh release view "$tag" --json assets --jq '[.assets[].name] | join(",")')"
+          if [[ "$assets" == *"ASFBotSocial.zip"* ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+            echo "Release $tag already complete (SHA $sha + ASFBotSocial.zip). Nothing to publish."
+            exit 0
+          fi
+
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+          echo "complete=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::Release $tag is incomplete (missing ASFBotSocial.zip). Will attach the ZIP built from $sha."
+
+      - name: Checkout ArchiSteamFarm (exact tag)
+        if: steps.guard.outputs.complete != 'true'
         uses: actions/checkout@v7
         with:
           repository: JustArchiNET/ArchiSteamFarm
-          ref: ${{ steps.asf.outputs.version }}
+          ref: ${{ steps.ver.outputs.asf }}
           path: ArchiSteamFarm
           persist-credentials: false
           show-progress: false
 
       - name: Setup .NET
+        if: steps.guard.outputs.complete != 'true'
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_SDK_VERSION }}
 
       - name: Build Release
+        if: steps.guard.outputs.complete != 'true'
         run: >
           dotnet build ASFBotSocial/ASFBotSocial.csproj
           -c Release
           --nologo
-          -p:ASFTargetVersion=${{ steps.asf.outputs.version }}
+          -p:ASFTargetVersion=${{ steps.ver.outputs.asf }}
           -p:ContinuousIntegrationBuild=true
 
       - name: Verify ASF tag + assembly bind
+        if: steps.guard.outputs.complete != 'true'
         shell: pwsh
         run: >
           ./.github/scripts/Verify-AsfBind.ps1
           -PluginDll "ASFBotSocial/bin/Release/net10.0/ASFBotSocial.dll"
-          -ExpectedAsfVersion "${{ steps.asf.outputs.version }}"
+          -ExpectedAsfVersion "${{ steps.ver.outputs.asf }}"
           -AsfCheckoutPath "ArchiSteamFarm"
 
       - name: Pack ZIP
+        if: steps.guard.outputs.complete != 'true'
         shell: pwsh
         run: |
           $dll = "ASFBotSocial/bin/Release/net10.0/ASFBotSocial.dll"
@@ -90,43 +167,22 @@ jobs:
           Compress-Archive -Path dist/ASFBotSocial/* -DestinationPath dist/ASFBotSocial.zip -Force
           if (-not (Test-Path dist/ASFBotSocial.zip)) { throw "ZIP was not created" }
 
-      - name: Resolve tag
-        id: meta
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Skip if release already exists
-        id: guard
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="${{ steps.meta.outputs.tag }}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Release $tag already exists — skipping publish."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Create GitHub Release
-        if: steps.guard.outputs.exists != 'true'
+      - name: Create or repair GitHub Release
+        if: steps.guard.outputs.complete != 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ steps.meta.outputs.sha }}
+          name: ASFBotSocial ${{ steps.ver.outputs.plugin }} (ASF ${{ steps.ver.outputs.asf }})
           fail_on_unmatched_files: true
           body: |
-            Compatible with **ArchiSteamFarm ${{ steps.asf.outputs.version }}** (exact strong-name match required).
+            Compatible with **ArchiSteamFarm ${{ steps.ver.outputs.asf }}** (exact strong-name match required).
 
-            CI verified: ASF git tag + plugin assembly reference bind.
+            Built from commit `${{ steps.meta.outputs.sha }}` (tag `${{ steps.meta.outputs.tag }}`).
 
             Install: extract `ASFBotSocial.zip` into `plugins/ASFBotSocial/` next to `ArchiSteamFarm.exe`.
+
+            Recovery publish via Plugin Release workflow.
           files: dist/ASFBotSocial.zip
           generate_release_notes: true
         env:

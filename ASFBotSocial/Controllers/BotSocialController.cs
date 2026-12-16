@@ -533,7 +533,9 @@ public sealed class BotSocialController : ArchiController {
 	/// Edit the text and/or recommendation of the bot's own review (one bot per request). The review is looked up on the
 	/// bot's own profile, and Steam renders the edit form only for the author, so another account's review can never be changed.
 	/// </summary>
-	[HttpPut("OwnReviews/{appId:int:min(1)}")]
+	// POST (not PUT): official ASF self-contained builds trim unused MVC attributes such as HttpPutAttribute,
+	// which otherwise TypeLoadException during MapControllers and kills the whole IPC surface.
+	[HttpPost("OwnReviews/{appId:int:min(1)}/Edit")]
 	[ProducesResponseType<GenericResponse<IReadOnlyDictionary<string, OwnReviewWriteResponse>>>((int) HttpStatusCode.OK)]
 	[ProducesResponseType<GenericResponse>((int) HttpStatusCode.BadRequest)]
 	[ProducesResponseType<GenericResponse>((int) HttpStatusCode.NotFound)]
@@ -541,7 +543,7 @@ public sealed class BotSocialController : ArchiController {
 	[ProducesResponseType<GenericResponse>((int) HttpStatusCode.UnprocessableEntity)]
 	[ProducesResponseType<GenericResponse>((int) HttpStatusCode.ServiceUnavailable)]
 	[ProducesResponseType<GenericResponse>((int) HttpStatusCode.TooManyRequests)]
-	public async Task<ActionResult<GenericResponse>> OwnReviewsEditPut(string botNames, uint appId, [FromBody] OwnReviewEditRequest request) {
+	public async Task<ActionResult<GenericResponse>> OwnReviewsEditPost(string botNames, uint appId, [FromBody] OwnReviewEditRequest request) {
 		ArgumentNullException.ThrowIfNull(request);
 
 		if (appId == 0) {

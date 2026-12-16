@@ -1,11 +1,14 @@
 name: Release on version bump
 
-# After an ASF bump (or any plugin Version change) lands on main:
-# 1) build + verify bind against ASFTargetVersion
-# 2) create tag vX.Y.Z only if build succeeded and tag/release are absent
-# 3) publish ASFBotSocial.zip
+# Primary publisher after an ASF bump (or any plugin Version change) lands on main.
+# 1) build the exact GITHUB_SHA against ASFTargetVersion
+# 2) verify bind + mandatory Status smoke
+# 3) create tag vX.Y.Z only after a green build
+# 4) publish ASFBotSocial.zip
 #
-# Tag is NEVER created before a green build (avoids orphan tags).
+# If the release already exists: validate tag SHA + ZIP asset.
+# Incomplete releases (no ZIP) fail loudly so recovery can re-run.
+# Manual workflow_dispatch re-runs the same logic on main tip.
 
 on:
   push:
@@ -31,14 +34,14 @@ jobs:
   release:
     name: Build, tag, and publish
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    # Only publish from the default branch tip (never from PR code).
+    timeout-minutes: 40
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
 
     steps:
-      - name: Checkout
+      - name: Checkout exact SHA
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           show-progress: false
 
@@ -65,8 +68,9 @@ jobs:
           echo "asf=$asf" >> "$GITHUB_OUTPUT"
           echo "tag=v${plugin}" >> "$GITHUB_OUTPUT"
           echo "sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Publishing candidate: plugin=$plugin ASF=$asf tag=v${plugin} sha=${GITHUB_SHA}"
 
-      - name: Guard against duplicate tag/release
+      - name: Guard / validate existing release
         id: guard
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,28 +80,67 @@ jobs:
           tag="${{ steps.ver.outputs.tag }}"
           sha="${{ steps.ver.outputs.sha }}"
 
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Release $tag already exists — skipping."
-            exit 0
-          fi
+          resolve_tag_sha() {
+            local t="$1"
+            if git rev-parse -q --verify "refs/tags/${t}" >/dev/null; then
+              git rev-list -n 1 "$t"
+              return 0
+            fi
+            if git ls-remote --tags origin "refs/tags/${t}" | grep -q .; then
+              git fetch origin "refs/tags/${t}:refs/tags/${t}" --force
+              git rev-list -n 1 "$t"
+              return 0
+            fi
+            return 1
+          }
 
-          tag_exists=false
-          if git ls-remote --tags origin "refs/tags/${tag}" | grep -q .; then
-            tag_exists=true
-            git fetch origin "refs/tags/${tag}:refs/tags/${tag}" --force
-            remote_sha="$(git rev-list -n 1 "$tag")"
-            if [[ "$remote_sha" != "$sha" ]]; then
-              echo "::error::Tag $tag already points to $remote_sha, not current $sha. Refusing to republish."
+          release_has_zip=false
+          if gh release view "$tag" >/dev/null 2>&1; then
+            assets="$(gh release view "$tag" --json assets --jq '[.assets[].name] | join(",")')"
+            if [[ "$assets" == *"ASFBotSocial.zip"* ]]; then
+              release_has_zip=true
+            fi
+
+            tag_sha=""
+            if tag_sha="$(resolve_tag_sha "$tag")"; then
+              if [[ "$tag_sha" != "$sha" ]]; then
+                echo "::error::Release $tag exists but tag points to $tag_sha, not current $sha. Refusing to republish."
+                exit 1
+              fi
+            else
+              echo "::error::Release $tag exists but tag $tag could not be resolved."
               exit 1
             fi
+
+            if [[ "$release_has_zip" == "true" ]]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "complete=true" >> "$GITHUB_OUTPUT"
+              echo "Release $tag is complete (SHA $tag_sha + ASFBotSocial.zip). Nothing to do."
+              exit 0
+            fi
+
+            echo "::error::Release $tag is INCOMPLETE: tag SHA matches ($sha) but ASFBotSocial.zip is missing."
+            echo "::error::Re-run 'Plugin Release' with input tag=$tag to attach the ZIP, or delete the incomplete release first."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          if tag_sha="$(resolve_tag_sha "$tag")"; then
+            if [[ "$tag_sha" != "$sha" ]]; then
+              echo "::error::Tag $tag already points to $tag_sha, not current $sha. Refusing to republish."
+              exit 1
+            fi
+            echo "tag_exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag_exists=false" >> "$GITHUB_OUTPUT"
           fi
 
           echo "skip=false" >> "$GITHUB_OUTPUT"
-          echo "tag_exists=$tag_exists" >> "$GITHUB_OUTPUT"
-          echo "Will build, then publish $tag (tag_exists=$tag_exists)."
+          echo "complete=false" >> "$GITHUB_OUTPUT"
+          echo "Will build SHA $sha, then publish $tag."
 
-      - name: Checkout ArchiSteamFarm
+      - name: Checkout ArchiSteamFarm (exact tag)
         if: steps.guard.outputs.skip != 'true'
         uses: actions/checkout@v7
         with:
@@ -131,6 +174,14 @@ jobs:
           -ExpectedAsfVersion "${{ steps.ver.outputs.asf }}"
           -AsfCheckoutPath "ArchiSteamFarm"
 
+      - name: Smoke load with official ASF (no accounts)
+        if: steps.guard.outputs.skip != 'true'
+        shell: pwsh
+        run: >
+          ./.github/scripts/Smoke-AsfPluginLoad.ps1
+          -PluginDll "ASFBotSocial/bin/Release/net10.0/ASFBotSocial.dll"
+          -ExpectedAsfVersion "${{ steps.ver.outputs.asf }}"
+
       - name: Pack ZIP
         if: steps.guard.outputs.skip != 'true'
         shell: pwsh
@@ -142,6 +193,16 @@ jobs:
           if (Test-Path dist/ASFBotSocial.zip) { Remove-Item -Force dist/ASFBotSocial.zip }
           Compress-Archive -Path dist/ASFBotSocial/* -DestinationPath dist/ASFBotSocial.zip -Force
           if (-not (Test-Path dist/ASFBotSocial.zip)) { throw "ZIP was not created" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path dist/ASFBotSocial.zip))
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName }
+            if ($names -notcontains "ASFBotSocial.dll") {
+              throw "ZIP does not contain ASFBotSocial.dll (entries: $($names -join ', '))"
+            }
+          } finally {
+            $zip.Dispose()
+          }
 
       - name: Create tag after green build
         if: steps.guard.outputs.skip != 'true'
@@ -151,16 +212,23 @@ jobs:
           tag="${{ steps.ver.outputs.tag }}"
           plugin="${{ steps.ver.outputs.plugin }}"
           asf="${{ steps.ver.outputs.asf }}"
+          sha="${{ steps.ver.outputs.sha }}"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           if git ls-remote --tags origin "refs/tags/${tag}" | grep -q .; then
-            echo "Tag $tag already on origin — reusing for release asset."
+            git fetch origin "refs/tags/${tag}:refs/tags/${tag}" --force
+            remote_sha="$(git rev-list -n 1 "$tag")"
+            if [[ "$remote_sha" != "$sha" ]]; then
+              echo "::error::Tag $tag points to $remote_sha, expected $sha"
+              exit 1
+            fi
+            echo "Tag $tag already on origin at $sha — reusing for release asset."
           else
-            git tag -a "$tag" -m "ASFBotSocial ${plugin} for ArchiSteamFarm ${asf}"
+            git tag -a "$tag" -m "ASFBotSocial ${plugin} for ArchiSteamFarm ${asf}" "$sha"
             git push origin "$tag"
-            echo "Pushed $tag (after successful build + bind verify)."
+            echo "Pushed $tag at $sha (after successful build + bind verify)."
           fi
 
       - name: Publish GitHub Release
@@ -168,16 +236,17 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ steps.ver.outputs.sha }}
           name: ASFBotSocial ${{ steps.ver.outputs.plugin }} (ASF ${{ steps.ver.outputs.asf }})
           fail_on_unmatched_files: true
           body: |
             Compatible with **ArchiSteamFarm ${{ steps.ver.outputs.asf }}** (exact strong-name match required).
 
-            CI verified: ASF git tag + plugin assembly reference bind.
+            Built from commit `${{ steps.ver.outputs.sha }}`.
+
+            CI verified: ASF git tag + plugin assembly bind + official ASF load smoke (no Steam accounts).
 
             Install: extract `ASFBotSocial.zip` into `plugins/ASFBotSocial/` next to `ArchiSteamFarm.exe`.
-
-            Runtime smoke test (manual): start ASF ${{ steps.ver.outputs.asf }}, confirm plugin loads, `GET /Api/BotSocial/{bot}/Status`.
           files: dist/ASFBotSocial.zip
           generate_release_notes: true
         env:

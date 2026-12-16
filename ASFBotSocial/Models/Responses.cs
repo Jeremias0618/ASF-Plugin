@@ -25,7 +25,8 @@ public sealed class PluginStatusResponse {
 		"reviews.write",
 		"reviews.own.read",
 		"reviews.own.publish",
-		"reviews.own.edit",
+		// POST /OwnReviews/{appId}/Edit (not legacy PUT). New UI gates edit on this id.
+		"reviews.own.edit.post",
 		"sharedfiles.write",
 		"games.read",
 		"games.search",

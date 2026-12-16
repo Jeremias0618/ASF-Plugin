@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<OutputType>Library</OutputType>
 		<AssemblyName>ASFBotSocial</AssemblyName>
@@ -22,15 +22,14 @@
 	</Target>
 
 	<ItemGroup>
+		<!-- Match ASF plugins: compile against host assemblies; ship only ASFBotSocial.dll. -->
 		<PackageReference Include="JetBrains.Annotations" Version="2024.3.0" PrivateAssets="all" />
-		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" />
-		<PackageReference Include="Microsoft.OpenApi" Version="2.12.0" />
-		<PackageReference Include="SteamKit2" Version="3.4.0" />
-		<PackageReference Include="System.Composition.AttributedModel" Version="10.0.12" />
+		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="SteamKit2" Version="3.4.0" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="System.Composition.AttributedModel" Version="10.0.12" IncludeAssets="compile" PrivateAssets="all" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- Compile against ASF APIs; stamp Version to the runtime ASF so the plugin loads. -->
 		<ProjectReference
 			Include="$(ASFProjectPath)"
 			ExcludeAssets="all"

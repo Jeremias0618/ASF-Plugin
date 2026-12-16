@@ -120,7 +120,7 @@ Auth: same as ASF IPC (`Authentication` / `IPCPassword`).
 | Games | Library, Search, Stats, Achievements, Add, DiscoveryQueue |
 | Wishlist | List / Add / Remove / FollowAndAdd |
 | Inventory | `POST /Inventory/Transfer`, TradeOffers |
-| Own reviews | `GET /OwnReviews?page=N`, `GET /OwnReviews/{appId}`, `GET /OwnReviews/{appId}/Editor`, `POST /OwnReviews`, `PUT /OwnReviews/{appId}` (one bot per request) |
+| Own reviews | `GET /OwnReviews?page=N`, `GET /OwnReviews/{appId}`, `GET /OwnReviews/{appId}/Editor`, `POST /OwnReviews`, `POST /OwnReviews/{appId}/Edit` (one bot per request) |
 
 Inventory **read** uses official ASF IPC (`GET /Api/Bot/{bot}/Inventory…`). Transfer lives in this plugin.
 
@@ -131,7 +131,7 @@ Reviews written by the **bot account itself**. The author is always the bot's ow
 - `GET /OwnReviews?page=N` — 10 entries per page (fixed by Steam). `Total`, `HasMore` and `Complete` say whether the list was read to its end; `Status: empty_unconfirmed` means Steam returned nothing and gave no total (no reviews **or** an unreadable profile).
 - `GET /OwnReviews/{appId}` — full text, recommendation, playtime text, helpful/funny counters and awards.
 - `GET /OwnReviews/{appId}/Editor` — raw text exactly as stored, current recommendation and the 8000-character limit; used to fill the edit form. Only answers when Steam renders the owner form (i.e. the review belongs to the bot).
-- `PUT /OwnReviews/{appId}` — edit own review (`{ Recommended?, Text, ConfirmRatingReset }`). Ownership is checked server-side (the owner form must be present for the bot's own session). Changing the recommendation makes Steam clear the helpful/funny ratings, so it needs `ConfirmRatingReset: true`; without it the call fails with `rating_reset_unconfirmed` and nothing is sent. If nothing changed Steam is not called. Success is only reported (`Verified: true`) after the review is read back from Steam.
+- `POST /OwnReviews/{appId}/Edit` — edit own review (`{ Recommended?, Text, ConfirmRatingReset }`). Uses **POST** (not PUT) because official ASF self-contained builds trim unused MVC attributes such as `HttpPutAttribute`, which would otherwise crash IPC `MapControllers`. Ownership is checked server-side. Changing the recommendation makes Steam clear the helpful/funny ratings, so it needs `ConfirmRatingReset: true`; without it the call fails with `rating_reset_unconfirmed` and nothing is sent. If nothing changed Steam is not called. Success is only reported (`Verified: true`) after the review is read back from Steam.
 - `POST /OwnReviews` — publish (`{ AppId, Recommended, Text, Language }`). If the bot already has a review for that product the call answers `409 review_exists` so the client can offer to edit it. Same read-back confirmation.
 - Writes are serialised per bot (`operation_in_progress` otherwise) and never log the review text.
 - Every counter is `null` when Steam did not return it; `0` is only reported when Steam said so. The *not helpful* count is not exposed by Steam and is never derived.
@@ -162,16 +162,33 @@ dotnet restore ASFBotSocial/ASFBotSocial.csproj
 dotnet build ASFBotSocial/ASFBotSocial.csproj -c Release
 ```
 
+## Releases and ASF compatibility
+
+| Plugin release | Compatible ASF | Compatible ASF-ui | Notes |
+|----------------|----------------|-------------------|-------|
+| **v1.1.51** | **6.3.10.3** | UI with PUT edit | Tagged release (legacy `reviews.own.edit`) |
+| **next** (this change) | **6.3.10.3** | UI with `reviews.own.edit.post` | Edit is `POST /OwnReviews/{appId}/Edit`. Deploy **DLL + ASF-ui together**; otherwise Edit stays hidden until the DLL announces `reviews.own.edit.post`. |
+
+Each GitHub Release of this repo is built and bind-checked against **one exact** ArchiSteamFarm tag. Install the ZIP from the release that matches your `ArchiSteamFarm.exe` version. Older tags (for example `v1.1.51`) stay available for that ASF line.
+
+**Install:** stop ASF → extract `ASFBotSocial.zip` into `plugins/ASFBotSocial/` → start ASF.
+
+**Incomplete release recovery:** if a tag/release exists but `ASFBotSocial.zip` is missing, run **Plugin Release** (`workflow_dispatch`) with that tag. It checks out the tag commit first, rebuilds that SHA, and attaches the ZIP. It will not attach a build of `main` tip to a historical tag. A complete release (correct SHA + ZIP) is left untouched.
+
 ## CI / CD
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| **Plugin CI** | push/PR to `main`/`develop` | Release build (Ubuntu), artifact DLL |
-| **Update ASF target** | daily cron + manual | Detect new [ArchiSteamFarm](https://github.com/JustArchiNET/ArchiSteamFarm) releases → open PR (allowlisted files only) |
-| **Release on version bump** | push to `main` (version change) | Build + bind verify → tag `vX.Y.Z` → ZIP (no tag before green build) |
-| **Plugin Release** | tag `v*` | Same verify path; skips if release already exists |
+| **Plugin CI** | push/PR to `main`/`develop` | Release build against the **exact** `ASFTargetVersion` tag, assembly bind check, official ASF load smoke (no Steam accounts), DLL artifact |
+| **Update ASF target** | daily 06:00 UTC (01:00 Peru) + manual | If a **newer** stable ASF exists than `main`, open **one** PR (`chore/asf-<version>`). A second run reports the existing PR URL and does **not** force-push. Prereleases only via manual `include_prereleases` / `force_version`. Diagnostic: `dry_run`. |
+| **Release on version bump** | push to `main` (version props) + manual | Primary publisher: build `GITHUB_SHA` → tag `vX.Y.Z` → `ASFBotSocial.zip`. Existing complete releases are validated (SHA + ZIP) and skipped; incomplete releases fail loudly. |
+| **Plugin Release** | manual (`tag` required) | Recovery path only (no tag-push publisher). Resolves the tag **before** checkout. |
 
-ASF version is **not** duplicated in workflows: CI/Release read `Directory.Build.props`. CI checks ASF git tag + DLL assembly bind; runtime smoke test remains manual. Merge ASF bump PRs only after CI is green. Enable branch protection as in [CONTRIBUTING.md](CONTRIBUTING.md).
+ASF version is **not** duplicated in workflows: they read `Directory.Build.props`. Merge ASF bump PRs only after **Plugin CI** is green. Prefer requiring that check (and a human review) on `main`.
+
+### GitHub App token (optional, recommended)
+
+PRs opened with the default `GITHUB_TOKEN` can sit on **Approve workflows to run**. To start Plugin CI automatically, create a GitHub App limited to this repository with **Contents** and **Pull requests** write, install it, and set repository secret `ASF_UPDATER_TOKEN` to an installation access token (or a PAT with the same scope). The updater uses `ASF_UPDATER_TOKEN` when present; publishers keep using `GITHUB_TOKEN`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
