@@ -1,6 +1,6 @@
 <Project>
 	<PropertyGroup>
-		<TargetFramework>net10.0</TargetFramework>
+		<TargetFramework>net11.0</TargetFramework>
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 		<ImplicitUsings>disable</ImplicitUsings>
@@ -14,7 +14,7 @@
 			- Renovate customManagers (optional)
 			Do not duplicate this value in ci.yml / release.yml.
 		-->
-		<ASFTargetVersion>6.3.10.3</ASFTargetVersion>
+		<ASFTargetVersion>7.0.0.12</ASFTargetVersion>
 		<!-- Deterministic builds in CI -->
 		<ContinuousIntegrationBuild Condition="'$(CI)' == 'true' OR '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
 	</PropertyGroup>

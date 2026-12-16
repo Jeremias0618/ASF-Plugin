@@ -282,7 +282,7 @@ internal sealed class WishlistService {
 			Uri request = new(ArchiWebHandler.SteamStoreURL, "/dynamicstore/userdata/");
 			ObjectResponse<JsonNode>? response = await bot.ArchiWebHandler.UrlGetToJsonObjectWithSession<JsonNode>(
 				request,
-				requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.AllowInvalidBodyOnErrors,
+				requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.AllowInvalidBodyOnErrors,
 				maxTries: 2
 			).ConfigureAwait(false);
 
@@ -339,7 +339,7 @@ internal sealed class WishlistService {
 				request,
 				data: data,
 				referer: new Uri(ArchiWebHandler.SteamStoreURL, $"/app/{appId}/"),
-				requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.AllowInvalidBodyOnErrors,
+				requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.AllowInvalidBodyOnErrors,
 				maxTries: 2
 			).ConfigureAwait(false);
 
@@ -363,7 +363,7 @@ internal sealed class WishlistService {
 				request,
 				data: data,
 				referer: new Uri(ArchiWebHandler.SteamStoreURL, $"/app/{appId}/"),
-				requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors,
+				requestOptions: EWebRequestOptions.ReturnClientErrors,
 				maxTries: 2
 			).ConfigureAwait(false);
 		} catch (Exception e) {
@@ -463,7 +463,7 @@ internal sealed class WishlistService {
 			bot.SteamConfiguration.WebAPIBaseAddress,
 			async () => await bot.ArchiWebHandler.WebBrowser.UrlGetToJsonObject<JsonNode>(
 				request,
-				requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.AllowInvalidBodyOnErrors,
+				requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.AllowInvalidBodyOnErrors,
 				maxTries: 2
 			).ConfigureAwait(false)
 		).ConfigureAwait(false);
@@ -535,7 +535,7 @@ internal sealed class WishlistService {
 					bot.SteamConfiguration.WebAPIBaseAddress,
 					async () => await bot.ArchiWebHandler.WebBrowser.UrlGetToJsonObject<JsonNode>(
 						request,
-						requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.AllowInvalidBodyOnErrors,
+						requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.AllowInvalidBodyOnErrors,
 						maxTries: 2
 					).ConfigureAwait(false)
 				).ConfigureAwait(false);
@@ -590,7 +590,7 @@ internal sealed class WishlistService {
 			ObjectResponse<JsonNode>? response = await bot.ArchiWebHandler.UrlPostToJsonObjectWithSession<JsonNode>(
 				request,
 				data: data,
-				requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.AllowInvalidBodyOnErrors,
+				requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.AllowInvalidBodyOnErrors,
 				maxTries: 2
 			).ConfigureAwait(false);
 

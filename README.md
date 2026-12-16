@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/Jeremias0618/ASF-Plugin/actions/workflows/ci.yml"><img src="https://github.com/Jeremias0618/ASF-Plugin/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License" /></a>
-  <img src="https://img.shields.io/badge/ASF-6.3.10.3-informational" alt="ASF target" />
+  <img src="https://img.shields.io/badge/ASF-7.0.0.12-informational" alt="ASF target" />
   <img src="https://img.shields.io/badge/.NET-10-512BD4" alt=".NET" />
   <a href="https://github.com/Jeremias0618/ASF-Plugin/releases">
     <img src="https://img.shields.io/github/downloads/Jeremias0618/ASF-Plugin/total?style=flat&label=downloads" alt="GitHub Releases downloads" />
@@ -197,7 +197,7 @@ Reviews written by the **bot account itself**. The author is always the bot's ow
 
 - **Web UI:** [Jeremias0618/ASF-ui](https://github.com/Jeremias0618/ASF-ui) only. Official ASF-ui is **not** compatible.
 - Plugin DLL must match the **exact** `ArchiSteamFarm.exe` version (strong-name).
-- Current target: **6.3.10.3** (`ASFTargetVersion` in `Directory.Build.props` — single source of truth).
+- Current target: **7.0.0.12** (`ASFTargetVersion` in `Directory.Build.props` — single source of truth).
 - Restart ASF after copying the DLL (and after deploying the fork UI to `www/`).
 - Mutations are rate-limited. Abuse risks Steam ToS issues.
 - **Steam sign-in is not part of this plugin.** ASF-ui's login wizard uses only the official ASF IPC and works without `ASFBotSocial`. ASF's own `Y/N` console questions (QR vs credentials, mobile approval vs code) cannot be answered through plugin interfaces; see the table in the [ASF-ui README](https://github.com/Jeremias0618/ASF-ui#steam-sign-in-wizard-botnamelogin).
@@ -215,8 +215,8 @@ dotnet build ASFBotSocial/ASFBotSocial.csproj -c Release
 
 | Plugin release | Compatible ASF | Compatible ASF-ui | Notes |
 |----------------|----------------|-------------------|-------|
-| **v1.1.51** | **6.3.10.3** | UI with PUT edit | Tagged release (legacy `reviews.own.edit`) |
-| **next** (this change) | **6.3.10.3** | UI with `reviews.own.edit.post` | Edit is `POST /OwnReviews/{appId}/Edit`. Deploy **DLL + ASF-ui together**; otherwise Edit stays hidden until the DLL announces `reviews.own.edit.post`. |
+| **v1.1.51** | **7.0.0.12** | UI with PUT edit | Tagged release (legacy `reviews.own.edit`) |
+| **next** (this change) | **7.0.0.12** | UI with `reviews.own.edit.post` | Edit is `POST /OwnReviews/{appId}/Edit`. Deploy **DLL + ASF-ui together**; otherwise Edit stays hidden until the DLL announces `reviews.own.edit.post`. |
 
 Each GitHub Release of this repo is built and bind-checked against **one exact** ArchiSteamFarm tag. Install the ZIP from the release that matches your `ArchiSteamFarm.exe` version. Older tags (for example `v1.1.51`) stay available for that ASF line.
 
