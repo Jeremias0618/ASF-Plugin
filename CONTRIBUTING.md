@@ -56,7 +56,7 @@ Manual runs (Actions → Update ASF target):
 - `force_version`: e.g. `6.3.10.3`
 - `include_prereleases`: include ASF release candidates (separate from the stable daily path)
 
-Prefer GitHub App secrets `ASF_UPDATER_APP_ID` + `ASF_UPDATER_APP_PRIVATE_KEY` (Contents + Pull requests): the updater mints a **fresh installation token every run**. A pasted installation token in `ASF_UPDATER_TOKEN` expires and will break the cron. First validate detection with `workflow_dispatch` + `dry_run=true`.
+Prefer repository **variable** `ASF_UPDATER_APP_ID` + **secret** `ASF_UPDATER_APP_PRIVATE_KEY` (Contents + Pull requests): the updater mints a **fresh installation token every run** and uses it for both `git push` and `gh pr create`. Do not put secrets in workflow `if:` expressions (use `vars.ASF_UPDATER_APP_ID`). A pasted token in `ASF_UPDATER_TOKEN` expires and will break the cron. First validate detection with `workflow_dispatch` + `dry_run=true` (read-only; prints current target vs GitHub latest).
 
 `renovate.json` can update NuGet / GitHub Actions. The ASF custom manager is **disabled** there so it does not duplicate `update-asf.yml`.
 

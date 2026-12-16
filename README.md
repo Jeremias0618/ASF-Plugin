@@ -72,10 +72,34 @@ Stop ASF first. Replace `PATH_TO_YOUR_ARCHISTEAMFARM` with the folder that conta
 ```powershell
 cd "PATH_TO_YOUR_ARCHISTEAMFARM"
 
-curl.exe -L -o ASFBotSocial.zip "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download/ASFBotSocial.zip"
-New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
-Expand-Archive -Path "ASFBotSocial.zip" -DestinationPath "plugins\ASFBotSocial" -Force
-Remove-Item "ASFBotSocial.zip"
+$rel = "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download"
+# Installed ASF version (ProductVersion / FileVersion of ArchiSteamFarm.exe)
+$asfExe = Get-Item ".\ArchiSteamFarm.exe"
+$installed = ($asfExe.VersionInfo.ProductVersion -replace '\+.*$','').Trim()
+if (-not $installed) { $installed = ($asfExe.VersionInfo.FileVersion -replace '\+.*$','').Trim() }
+
+curl.exe -L -o asf-compatibility.json "$rel/asf-compatibility.json"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path asf-compatibility.json)) {
+  Write-Warning "No asf-compatibility.json on latest release — installing ZIP without a version gate (legacy)."
+  curl.exe -L -o ASFBotSocial.zip "$rel/ASFBotSocial.zip"
+  New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
+  Expand-Archive -Path ASFBotSocial.zip -DestinationPath "plugins\ASFBotSocial" -Force
+  Remove-Item ASFBotSocial.zip -Force
+} else {
+  $meta = Get-Content asf-compatibility.json -Raw | ConvertFrom-Json
+  $target = [string]$meta.asfTargetVersion
+  Write-Host "Installed ASF=$installed | ZIP targets ASF=$target (plugin $($meta.pluginVersion))"
+  if ($installed -ne $target) {
+    Write-Host "Keeping the existing plugin DLL. Download a release built for ASF $installed, or update ASF to $target first."
+    Remove-Item asf-compatibility.json -Force
+  } else {
+    curl.exe -L -o ASFBotSocial.zip "$rel/ASFBotSocial.zip"
+    New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
+    Expand-Archive -Path ASFBotSocial.zip -DestinationPath "plugins\ASFBotSocial" -Force
+    Remove-Item ASFBotSocial.zip, asf-compatibility.json -Force
+    Write-Host "Installed ASFBotSocial for ASF $target."
+  }
+}
 ```
 
 **Linux / macOS**
@@ -83,13 +107,38 @@ Remove-Item "ASFBotSocial.zip"
 ```bash
 cd "PATH_TO_YOUR_ARCHISTEAMFARM"
 
-curl -L -o ASFBotSocial.zip "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download/ASFBotSocial.zip"
-mkdir -p plugins/ASFBotSocial
-unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
-rm ASFBotSocial.zip
+REL="https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download"
+# Best-effort ASF version from the binary (override with: export ASF_INSTALLED_VERSION=6.3.10.3)
+if [[ -n "${ASF_INSTALLED_VERSION:-}" ]]; then
+  INSTALLED="$ASF_INSTALLED_VERSION"
+else
+  INSTALLED="$(strings ArchiSteamFarm 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+fi
+
+if ! curl -fsSL -o asf-compatibility.json "$REL/asf-compatibility.json"; then
+  echo "warning: no asf-compatibility.json on latest release — installing ZIP without a version gate (legacy)."
+  curl -fsSL -o ASFBotSocial.zip "$REL/ASFBotSocial.zip"
+  mkdir -p plugins/ASFBotSocial
+  unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
+  rm -f ASFBotSocial.zip
+else
+  TARGET="$(python3 -c "import json; print(json.load(open('asf-compatibility.json'))['asfTargetVersion'])")"
+  PLUGIN="$(python3 -c "import json; print(json.load(open('asf-compatibility.json')).get('pluginVersion',''))")"
+  echo "Installed ASF=${INSTALLED:-unknown} | ZIP targets ASF=$TARGET (plugin $PLUGIN)"
+  if [[ -z "$INSTALLED" || "$INSTALLED" != "$TARGET" ]]; then
+    echo "Keeping the existing plugin DLL. Set ASF_INSTALLED_VERSION if detection failed, or install a matching release."
+    rm -f asf-compatibility.json
+  else
+    curl -fsSL -o ASFBotSocial.zip "$REL/ASFBotSocial.zip"
+    mkdir -p plugins/ASFBotSocial
+    unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
+    rm -f ASFBotSocial.zip asf-compatibility.json
+    echo "Installed ASFBotSocial for ASF $TARGET."
+  fi
+fi
 ```
 
-This leaves `plugins/ASFBotSocial/ASFBotSocial.dll`. Start ASF.
+This leaves `plugins/ASFBotSocial/ASFBotSocial.dll` (and `asf-compatibility.json` inside that folder on new releases). Start ASF.
 
 ## Layout
 

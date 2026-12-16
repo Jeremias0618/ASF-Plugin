@@ -182,23 +182,43 @@ jobs:
           -PluginDll "ASFBotSocial/bin/Release/net10.0/ASFBotSocial.dll"
           -ExpectedAsfVersion "${{ steps.ver.outputs.asf }}"
 
-      - name: Pack ZIP
+      - name: Pack ZIP + compatibility metadata
         if: steps.guard.outputs.skip != 'true'
         shell: pwsh
+        env:
+          PLUGIN_VERSION: ${{ steps.ver.outputs.plugin }}
+          ASF_TARGET: ${{ steps.ver.outputs.asf }}
+          BUILD_SHA: ${{ steps.ver.outputs.sha }}
         run: |
           $dll = "ASFBotSocial/bin/Release/net10.0/ASFBotSocial.dll"
           if (-not (Test-Path $dll)) { throw "Missing $dll" }
           New-Item -ItemType Directory -Force -Path dist/ASFBotSocial | Out-Null
           Copy-Item -Force $dll dist/ASFBotSocial/
+
+          $meta = [ordered]@{
+            schemaVersion    = 1
+            plugin           = "ASFBotSocial"
+            pluginVersion    = $env:PLUGIN_VERSION
+            asfTargetVersion = $env:ASF_TARGET
+            commit           = $env:BUILD_SHA
+          }
+          $metaJson = $meta | ConvertTo-Json -Compress
+          Set-Content -LiteralPath dist/ASFBotSocial/asf-compatibility.json -Value $metaJson -Encoding utf8NoBOM
+          Set-Content -LiteralPath dist/asf-compatibility.json -Value $metaJson -Encoding utf8NoBOM
+          Write-Host "Wrote asf-compatibility.json: $metaJson"
+
           if (Test-Path dist/ASFBotSocial.zip) { Remove-Item -Force dist/ASFBotSocial.zip }
           Compress-Archive -Path dist/ASFBotSocial/* -DestinationPath dist/ASFBotSocial.zip -Force
           if (-not (Test-Path dist/ASFBotSocial.zip)) { throw "ZIP was not created" }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path dist/ASFBotSocial.zip))
           try {
-            $names = $zip.Entries | ForEach-Object { $_.FullName }
+            $names = @($zip.Entries | ForEach-Object { $_.FullName })
             if ($names -notcontains "ASFBotSocial.dll") {
               throw "ZIP does not contain ASFBotSocial.dll (entries: $($names -join ', '))"
+            }
+            if ($names -notcontains "asf-compatibility.json") {
+              throw "ZIP does not contain asf-compatibility.json"
             }
           } finally {
             $zip.Dispose()
@@ -247,7 +267,11 @@ jobs:
             CI verified: ASF git tag + plugin assembly bind + official ASF load smoke (no Steam accounts).
 
             Install: extract `ASFBotSocial.zip` into `plugins/ASFBotSocial/` next to `ArchiSteamFarm.exe`.
-          files: dist/ASFBotSocial.zip
+
+            Compatibility metadata: `asf-compatibility.json` (also inside the ZIP) lists `asfTargetVersion` for installers that refuse a mismatched ASF.
+          files: |
+            dist/ASFBotSocial.zip
+            dist/asf-compatibility.json
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

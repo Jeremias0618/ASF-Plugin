@@ -5,12 +5,11 @@ name: Update ASF target
 # reports its URL and exits without rewriting commits or force-pushing.
 # Prereleases stay behind workflow_dispatch (include_prereleases / force_version).
 #
-# Security:
-# - Runs only on schedule / workflow_dispatch (trusted repo context), never on pull_request.
-# - Commits are limited to an allowlist of files (no .github/workflow mutations).
-# - Does not use pull_request_target.
-# - Prefer a GitHub App installation token (Contents + Pull requests) so PR CI starts
-#   without manual "Approve workflows to run". Publishing can keep using GITHUB_TOKEN.
+# Auth (optional GitHub App so PR CI starts without "Approve workflows to run"):
+# - Repository variable: ASF_UPDATER_APP_ID (safe in if: / vars.*)
+# - Repository secret:  ASF_UPDATER_APP_PRIVATE_KEY (PEM; only passed into the token step)
+# - Optional fallback secret: ASF_UPDATER_TOKEN (static installation token; expires)
+# dry_run uses github.token for read-only ASF API queries and never needs write auth.
 
 on:
   schedule:
@@ -49,27 +48,51 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
 
     steps:
+      # App ID lives in vars (allowed in if:). Private key stays in secrets and is only
+      # referenced in this step's `with:` — never in a condition expression.
+      - name: Create GitHub App installation token
+        id: app-token
+        if: ${{ vars.ASF_UPDATER_APP_ID != '' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.ASF_UPDATER_APP_ID }}
+          private-key: ${{ secrets.ASF_UPDATER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Resolve updater token
+        id: auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="${{ steps.app-token.outputs.token }}"
+          source="github.token"
+          if [[ -n "$token" ]]; then
+            source="GitHub App installation (fresh)"
+          else
+            token="${{ secrets.ASF_UPDATER_TOKEN }}"
+            if [[ -n "$token" ]]; then
+              source="ASF_UPDATER_TOKEN"
+            else
+              token="${{ github.token }}"
+            fi
+          fi
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          echo "Using updater credentials from: $source"
+
       - name: Checkout plugin
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           show-progress: false
-
-      # Prefer a GitHub App: mint a fresh installation token each run (pasted tokens expire).
-      # Secrets: ASF_UPDATER_APP_ID + ASF_UPDATER_APP_PRIVATE_KEY (PEM). Fallback: ASF_UPDATER_TOKEN or GITHUB_TOKEN.
-      - name: Create GitHub App installation token
-        id: app-token
-        if: ${{ secrets.ASF_UPDATER_APP_ID != '' && secrets.ASF_UPDATER_APP_PRIVATE_KEY != '' }}
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.ASF_UPDATER_APP_ID }}
-          private-key: ${{ secrets.ASF_UPDATER_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          # Same token for subsequent git push as for gh pr create.
+          token: ${{ steps.auth.outputs.token }}
+          persist-credentials: true
 
       - name: Detect ASF update and open PR
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.ASF_UPDATER_TOKEN || github.token }}
+          GH_TOKEN: ${{ steps.auth.outputs.token }}
           INCLUDE_PRERELEASES: ${{ inputs.include_prereleases == true && 'true' || 'false' }}
           FORCE_VERSION: ${{ inputs.force_version }}
           DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
@@ -78,7 +101,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Return 0 when $1 is numerically greater than $2 (four-part ASF tags).
           version_gt() {
             local a="$1" b="$2"
             [[ "$a" == "$b" ]] && return 1
@@ -103,12 +125,16 @@ jobs:
             exit 1
           fi
 
+          # Read-only queries against JustArchiNET (no write token required).
           if [[ -n "${FORCE_VERSION:-}" ]]; then
             latest="$FORCE_VERSION"
+            echo "Candidate source: force_version input"
           elif [[ "$INCLUDE_PRERELEASES" == "true" ]]; then
             latest="$(gh api "repos/JustArchiNET/ArchiSteamFarm/releases?per_page=20" --jq '[.[] | select(.draft == false)][0].tag_name')"
+            echo "Candidate source: newest non-draft release (includes prereleases)"
           else
             latest="$(gh api repos/JustArchiNET/ArchiSteamFarm/releases/latest --jq .tag_name)"
+            echo "Candidate source: JustArchiNET/ArchiSteamFarm releases/latest"
           fi
 
           if [[ -z "$latest" ]]; then
@@ -126,10 +152,20 @@ jobs:
             exit 1
           fi
 
-          echo "Current ASF=$current | Candidate ASF=$latest | Plugin=$plugin | dry_run=$DRY_RUN | prereleases=$INCLUDE_PRERELEASES"
+          echo "Current ASF target (main)=${current}"
+          echo "Stable/candidate ASF from GitHub=${latest}"
+          echo "Plugin version on main=${plugin}"
+          echo "dry_run=${DRY_RUN} | include_prereleases=${INCLUDE_PRERELEASES}"
 
           if ! version_gt "$latest" "$current"; then
-            echo "No stable ASF update: $latest is not greater than target $current. Nothing to do."
+            echo "No stable ASF update: ${latest} is not greater than target ${current}. Nothing to do."
+            exit 0
+          fi
+
+          # dry_run: report only — no PR list / push / write credentials required beyond read.
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "dry_run=true: would open PR chore/asf-${latest} (ASF ${current} → ${latest}, plugin patch bump from ${plugin})."
+            echo "Skipping branch/PR creation."
             exit 0
           fi
 
@@ -144,18 +180,14 @@ jobs:
             exit 0
           fi
 
-          # Closed PR or orphan branch for the same version: reuse the open-PR check above;
-          # if the branch exists remotely without an open PR, refuse to rewrite it blindly.
           if git ls-remote --heads origin "$branch" | grep -q .; then
             echo "::warning::Branch origin/$branch exists without an open PR. Not rewriting it."
             echo "Inspect: https://github.com/${REPO}/tree/${branch}"
             exit 0
           fi
 
-          if [[ "$DRY_RUN" == "true" ]]; then
-            echo "dry_run=true: would open PR chore/asf-${latest} (ASF ${current} → ${latest}, plugin patch bump)."
-            exit 0
-          fi
+          # Ensure git push uses the same token as gh (checkout persist-credentials + explicit URL).
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -216,13 +248,13 @@ jobs:
 
 ## Notes
 - Single source of truth: \`Directory.Build.props\` → \`ASFTargetVersion\`.
-- CI must build + verify ASF bind + load-smoke against tag \`${latest}\` before merge.
-- After merge, \`Release on version bump\` creates tag \`v${new_plugin}\` **only after** a green build and publishes \`ASFBotSocial.zip\`.
+- CI must build + verify ASF bind + official ASF load smoke (\`Status\` HTTP 200) against tag \`${latest}\` before merge.
+- After merge, \`Release on version bump\` creates tag \`v${new_plugin}\` **only after** a green build and publishes \`ASFBotSocial.zip\` + \`asf-compatibility.json\`.
 - This PR must not modify \`.github/workflows\` (allowlisted files only).
-- If Plugin CI is waiting on **Approve workflows to run**, approve once or configure App secrets \`ASF_UPDATER_APP_ID\` + \`ASF_UPDATER_APP_PRIVATE_KEY\` (fresh token each run).
+- If Plugin CI waits on **Approve workflows to run**, set variable \`ASF_UPDATER_APP_ID\` and secret \`ASF_UPDATER_APP_PRIVATE_KEY\` so checks start automatically.
 
 ## Test plan
-- [ ] Plugin CI passes (build + ASF bind verify + official ASF load smoke)
+- [ ] Plugin CI passes (build + ASF bind verify + official ASF load smoke with Status)
 - [ ] Manual smoke optional: DLL loads in ArchiSteamFarm.exe **${latest}**
 - [ ] \`GET /Api/BotSocial/{bot}/Status\` responds after restart
 EOF

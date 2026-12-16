@@ -72,10 +72,33 @@ Detén ASF primero. Sustituye `RUTA_DE_TU_ARCHISTEAMFARM` por la carpeta que con
 ```powershell
 cd "RUTA_DE_TU_ARCHISTEAMFARM"
 
-curl.exe -L -o ASFBotSocial.zip "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download/ASFBotSocial.zip"
-New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
-Expand-Archive -Path "ASFBotSocial.zip" -DestinationPath "plugins\ASFBotSocial" -Force
-Remove-Item "ASFBotSocial.zip"
+$rel = "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download"
+$asfExe = Get-Item ".\ArchiSteamFarm.exe"
+$installed = ($asfExe.VersionInfo.ProductVersion -replace '\+.*$','').Trim()
+if (-not $installed) { $installed = ($asfExe.VersionInfo.FileVersion -replace '\+.*$','').Trim() }
+
+curl.exe -L -o asf-compatibility.json "$rel/asf-compatibility.json"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path asf-compatibility.json)) {
+  Write-Warning "No hay asf-compatibility.json en el latest — se instala el ZIP sin comprobar versión (legado)."
+  curl.exe -L -o ASFBotSocial.zip "$rel/ASFBotSocial.zip"
+  New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
+  Expand-Archive -Path ASFBotSocial.zip -DestinationPath "plugins\ASFBotSocial" -Force
+  Remove-Item ASFBotSocial.zip -Force
+} else {
+  $meta = Get-Content asf-compatibility.json -Raw | ConvertFrom-Json
+  $target = [string]$meta.asfTargetVersion
+  Write-Host "ASF instalado=$installed | ZIP apunta a ASF=$target (plugin $($meta.pluginVersion))"
+  if ($installed -ne $target) {
+    Write-Host "Se conserva el DLL actual. Descarga un release para ASF $installed, o actualiza ASF a $target."
+    Remove-Item asf-compatibility.json -Force
+  } else {
+    curl.exe -L -o ASFBotSocial.zip "$rel/ASFBotSocial.zip"
+    New-Item -ItemType Directory -Force -Path "plugins\ASFBotSocial" | Out-Null
+    Expand-Archive -Path ASFBotSocial.zip -DestinationPath "plugins\ASFBotSocial" -Force
+    Remove-Item ASFBotSocial.zip, asf-compatibility.json -Force
+    Write-Host "ASFBotSocial instalado para ASF $target."
+  }
+}
 ```
 
 **Linux / macOS**
@@ -83,13 +106,37 @@ Remove-Item "ASFBotSocial.zip"
 ```bash
 cd "RUTA_DE_TU_ARCHISTEAMFARM"
 
-curl -L -o ASFBotSocial.zip "https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download/ASFBotSocial.zip"
-mkdir -p plugins/ASFBotSocial
-unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
-rm ASFBotSocial.zip
+REL="https://github.com/Jeremias0618/ASF-Plugin/releases/latest/download"
+if [[ -n "${ASF_INSTALLED_VERSION:-}" ]]; then
+  INSTALLED="$ASF_INSTALLED_VERSION"
+else
+  INSTALLED="$(strings ArchiSteamFarm 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+fi
+
+if ! curl -fsSL -o asf-compatibility.json "$REL/asf-compatibility.json"; then
+  echo "aviso: no hay asf-compatibility.json en latest — se instala el ZIP sin comprobar versión (legado)."
+  curl -fsSL -o ASFBotSocial.zip "$REL/ASFBotSocial.zip"
+  mkdir -p plugins/ASFBotSocial
+  unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
+  rm -f ASFBotSocial.zip
+else
+  TARGET="$(python3 -c "import json; print(json.load(open('asf-compatibility.json'))['asfTargetVersion'])")"
+  PLUGIN="$(python3 -c "import json; print(json.load(open('asf-compatibility.json')).get('pluginVersion',''))")"
+  echo "ASF instalado=${INSTALLED:-desconocido} | ZIP apunta a ASF=$TARGET (plugin $PLUGIN)"
+  if [[ -z "$INSTALLED" || "$INSTALLED" != "$TARGET" ]]; then
+    echo "Se conserva el DLL actual. Define ASF_INSTALLED_VERSION si falló la detección, o instala un release compatible."
+    rm -f asf-compatibility.json
+  else
+    curl -fsSL -o ASFBotSocial.zip "$REL/ASFBotSocial.zip"
+    mkdir -p plugins/ASFBotSocial
+    unzip -o ASFBotSocial.zip -d plugins/ASFBotSocial
+    rm -f ASFBotSocial.zip asf-compatibility.json
+    echo "ASFBotSocial instalado para ASF $TARGET."
+  fi
+fi
 ```
 
-Queda `plugins/ASFBotSocial/ASFBotSocial.dll`. Inicia ASF.
+Queda `plugins/ASFBotSocial/ASFBotSocial.dll` (y `asf-compatibility.json` en esa carpeta en releases nuevos). Inicia ASF.
 
 ## Estructura
 
