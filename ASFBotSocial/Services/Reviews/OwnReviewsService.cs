@@ -353,7 +353,7 @@ internal sealed class OwnReviewsService {
 				request,
 				data: data,
 				referer: referer,
-				requestOptions: WebBrowser.ERequestOptions.ReturnClientErrors | WebBrowser.ERequestOptions.ReturnServerErrors | WebBrowser.ERequestOptions.AllowInvalidBodyOnErrors,
+				requestOptions: EWebRequestOptions.ReturnClientErrors | EWebRequestOptions.ReturnServerErrors | EWebRequestOptions.AllowInvalidBodyOnErrors,
 				maxTries: 1,
 				cancellationToken: cancellationToken
 			).ConfigureAwait(false);

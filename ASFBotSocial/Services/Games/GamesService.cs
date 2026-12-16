@@ -45,11 +45,7 @@ internal sealed class GamesService {
 			return null;
 		}
 
-		SteamUnifiedMessages? unified = bot.GetHandler<SteamUnifiedMessages>();
-
-		if (unified == null) {
-			return await ListOwnedFallbackAsync(bot).ConfigureAwait(false);
-		}
+		SteamUnifiedMessages unified = bot.GetRequiredHandler<SteamUnifiedMessages>();
 
 		try {
 			// SteamKit unified calls must stay sequential on the same connection.
@@ -191,11 +187,7 @@ internal sealed class GamesService {
 			return null;
 		}
 
-		SteamUnifiedMessages? unified = bot.GetHandler<SteamUnifiedMessages>();
-
-		if (unified == null) {
-			return null;
-		}
+		SteamUnifiedMessages unified = bot.GetRequiredHandler<SteamUnifiedMessages>();
 
 		try {
 			Player player = unified.CreateService<Player>();
@@ -1361,40 +1353,37 @@ internal sealed class GamesService {
 	private async Task<Dictionary<uint, (string Name, uint PlaytimeMinutes)>> LoadPlaytimeByAppIdAsync(Bot bot) {
 		Dictionary<uint, (string Name, uint PlaytimeMinutes)> map = new();
 
-		SteamUnifiedMessages? unified = bot.GetHandler<SteamUnifiedMessages>();
+		try {
+			SteamUnifiedMessages unified = bot.GetRequiredHandler<SteamUnifiedMessages>();
+			Player player = unified.CreateService<Player>();
+			CPlayer_GetOwnedGames_Request request = new() {
+				steamid = bot.SteamID,
+				include_appinfo = true,
+				include_free_sub = true,
+				include_played_free_games = true,
+				skip_unvetted_apps = false,
+			};
 
-		if (unified != null) {
-			try {
-				Player player = unified.CreateService<Player>();
-				CPlayer_GetOwnedGames_Request request = new() {
-					steamid = bot.SteamID,
-					include_appinfo = true,
-					include_free_sub = true,
-					include_played_free_games = true,
-					skip_unvetted_apps = false,
-				};
+			SteamUnifiedMessages.ServiceMethodResponse<CPlayer_GetOwnedGames_Response> response =
+				await player.GetOwnedGames(request).ToLongRunningTask().ConfigureAwait(false);
 
-				SteamUnifiedMessages.ServiceMethodResponse<CPlayer_GetOwnedGames_Response> response =
-					await player.GetOwnedGames(request).ToLongRunningTask().ConfigureAwait(false);
+			if (response.Result == EResult.OK) {
+				foreach (CPlayer_GetOwnedGames_Response.Game game in response.Body.games) {
+					uint appId = (uint) game.appid;
 
-				if (response.Result == EResult.OK) {
-					foreach (CPlayer_GetOwnedGames_Response.Game game in response.Body.games) {
-						uint appId = (uint) game.appid;
-
-						if (appId == 0) {
-							continue;
-						}
-
-						string name = string.IsNullOrWhiteSpace(game.name)
-							? ("App " + appId.ToString(CultureInfo.InvariantCulture))
-							: game.name;
-						uint playtimeMinutes = game.playtime_forever > 0 ? (uint) game.playtime_forever : 0u;
-						map[appId] = (name, playtimeMinutes);
+					if (appId == 0) {
+						continue;
 					}
+
+					string name = string.IsNullOrWhiteSpace(game.name)
+						? ("App " + appId.ToString(CultureInfo.InvariantCulture))
+						: game.name;
+					uint playtimeMinutes = game.playtime_forever > 0 ? (uint) game.playtime_forever : 0u;
+					map[appId] = (name, playtimeMinutes);
 				}
-			} catch (Exception e) {
-				bot.ArchiLogger.LogGenericWarning("Booster idle playtime fetch failed: " + e);
 			}
+		} catch (Exception e) {
+			bot.ArchiLogger.LogGenericWarning("Booster idle playtime fetch failed: " + e);
 		}
 
 		if (map.Count == 0) {

@@ -156,16 +156,11 @@ internal sealed class FriendsService {
 	/// Header EResult.OK alone is not enough — Steam often returns OK with invite_sent=false.
 	/// </summary>
 	private static async Task<(bool Ok, string Message)> AddFriendDetailedAsync(Bot bot, ulong steamId) {
-		SteamUnifiedMessages? unified = bot.GetHandler<SteamUnifiedMessages>();
-
-		if (unified == null) {
-			return (false, "SteamUnifiedMessages unavailable");
-		}
-
 		if (!bot.IsConnectedAndLoggedOn) {
 			return (false, "Bot is not connected");
 		}
 
+		SteamUnifiedMessages unified = bot.GetRequiredHandler<SteamUnifiedMessages>();
 		Player player = unified.CreateService<Player>();
 		CPlayer_AddFriend_Request request = new() {
 			steamid = steamId,

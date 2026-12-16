@@ -43,9 +43,9 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 try {
 	Push-Location $work
-	dotnet new console -n BindCheck -f net10.0 --force | Out-Null
+	dotnet new console -n BindCheck -f net11.0 --force | Out-Null
 	Set-Location (Join-Path $work "BindCheck")
-	dotnet add package System.Reflection.MetadataLoadContext --version 9.0.0 | Out-Null
+	dotnet add package System.Reflection.MetadataLoadContext --version 10.0.0 | Out-Null
 
 	@'
 using System;

@@ -242,11 +242,7 @@ internal sealed class AchievementsService {
 		List<Meta> list = [];
 
 		try {
-			SteamUnifiedMessages? unified = bot.GetHandler<SteamUnifiedMessages>();
-
-			if (unified == null) {
-				return list;
-			}
+			SteamUnifiedMessages unified = bot.GetRequiredHandler<SteamUnifiedMessages>();
 
 			Player player = unified.CreateService<Player>();
 			CPlayer_GetGameAchievements_Request request = new() {

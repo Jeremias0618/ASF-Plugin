@@ -23,10 +23,10 @@
 
 	<ItemGroup>
 		<!-- Match ASF plugins: compile against host assemblies; ship only ASFBotSocial.dll. -->
-		<PackageReference Include="JetBrains.Annotations" Version="2024.3.0" PrivateAssets="all" />
-		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" IncludeAssets="compile" PrivateAssets="all" />
-		<PackageReference Include="SteamKit2" Version="3.4.0" IncludeAssets="compile" PrivateAssets="all" />
-		<PackageReference Include="System.Composition.AttributedModel" Version="10.0.12" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="JetBrains.Annotations" Version="2025.2.4" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="SteamKit2" Version="4.0.0-beta.2" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="System.Composition.AttributedModel" Version="11.0.0" IncludeAssets="compile" PrivateAssets="all" />
 	</ItemGroup>
 
 	<ItemGroup>
