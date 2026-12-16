@@ -52,8 +52,18 @@ try {
 	if (-not $runningOnWindows) { & chmod +x $exe.FullName }
 
 	$stdoutLog = Join-Path $WorkRoot "stdout.log"
-	$asfProcess = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName `
-		-PassThru -WindowStyle Hidden -RedirectStandardOutput $stdoutLog -RedirectStandardError (Join-Path $WorkRoot "stderr.log")
+	$stderrLog = Join-Path $WorkRoot "stderr.log"
+	$startParams = @{
+		FilePath               = $exe.FullName
+		WorkingDirectory       = $exe.DirectoryName
+		PassThru               = $true
+		RedirectStandardOutput = $stdoutLog
+		RedirectStandardError  = $stderrLog
+	}
+	if ($runningOnWindows) {
+		$startParams.WindowStyle = 'Hidden'
+	}
+	$asfProcess = Start-Process @startParams
 
 	$auth = @{ Authentication = $ipcPassword }
 	$base = "http://127.0.0.1:$IpcPort"

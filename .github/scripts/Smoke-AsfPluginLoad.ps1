@@ -124,12 +124,17 @@ try {
 	}
 
 	Write-Host "Starting temporary ASF at $($exe.DirectoryName) (IPC :$IpcPort)"
-	$asfProcess = Start-Process -FilePath $exe.FullName `
-		-WorkingDirectory $exe.DirectoryName `
-		-PassThru `
-		-WindowStyle Hidden `
-		-RedirectStandardOutput $stdoutLog `
-		-RedirectStandardError $stderrLog
+	$startParams = @{
+		FilePath               = $exe.FullName
+		WorkingDirectory       = $exe.DirectoryName
+		PassThru               = $true
+		RedirectStandardOutput = $stdoutLog
+		RedirectStandardError  = $stderrLog
+	}
+	if ($runningOnWindows) {
+		$startParams.WindowStyle = 'Hidden'
+	}
+	$asfProcess = Start-Process @startParams
 
 	$deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
 	$pluginsOk = $false
