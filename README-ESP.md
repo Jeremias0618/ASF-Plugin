@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/Jeremias0618/ASF-Plugin/actions/workflows/ci.yml"><img src="https://github.com/Jeremias0618/ASF-Plugin/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License" /></a>
-  <img src="https://img.shields.io/badge/ASF-6.3.10.3-informational" alt="ASF target" />
+  <img src="https://img.shields.io/badge/ASF-7.0.0.12-informational" alt="ASF target" />
   <img src="https://img.shields.io/badge/.NET-10-512BD4" alt=".NET" />
   <a href="https://github.com/Jeremias0618/ASF-Plugin/releases">
     <img src="https://img.shields.io/github/downloads/Jeremias0618/ASF-Plugin/total?style=flat&label=descargas" alt="Descargas de GitHub Releases" />
@@ -195,7 +195,7 @@ Reseñas escritas por **la propia cuenta del bot**. El autor es siempre el Steam
 
 - **Web UI:** solo [Jeremias0618/ASF-ui](https://github.com/Jeremias0618/ASF-ui). La UI oficial de ASF **no** es compatible.
 - El DLL del plugin debe coincidir con la versión **exacta** de `ArchiSteamFarm.exe` (strong-name).
-- Objetivo actual: **6.3.10.3** (`ASFTargetVersion` en `Directory.Build.props` — única fuente de verdad).
+- Objetivo actual: **7.0.0.12** (`ASFTargetVersion` en `Directory.Build.props` — única fuente de verdad).
 - Reinicia ASF después de copiar el DLL (y de desplegar la UI del fork en `www/`).
 - Las mutaciones tienen rate limit. El abuso puede vulnerar los ToS de Steam.
 - **El inicio de sesión en Steam no forma parte de este plugin.** El asistente de ASF-ui usa solo el IPC oficial de ASF y funciona sin `ASFBotSocial`. Las preguntas `Y/N` de la consola de ASF (QR o credenciales, aprobación móvil o código) no se pueden responder mediante interfaces de plugin; consulta la tabla del [README de ASF-ui](https://github.com/Jeremias0618/ASF-ui/blob/main/README-ESP.md#asistente-de-inicio-de-sesión-en-steam-botnombrelogin).
@@ -213,8 +213,8 @@ dotnet build ASFBotSocial/ASFBotSocial.csproj -c Release
 
 | Release del plugin | ASF compatible | ASF-ui compatible | Notas |
 |--------------------|----------------|-------------------|-------|
-| **v1.1.51** | **6.3.10.3** | UI con edición PUT | Release etiquetado (`reviews.own.edit` legado) |
-| **siguiente** (este cambio) | **6.3.10.3** | UI con `reviews.own.edit.post` | Edición = `POST /OwnReviews/{appId}/Edit`. Despliega **DLL + ASF-ui juntos**; si no, Editar permanece oculto hasta que la DLL anuncie `reviews.own.edit.post`. |
+| **v1.1.51** | **7.0.0.12** | UI con edición PUT | Release etiquetado (`reviews.own.edit` legado) |
+| **siguiente** (este cambio) | **7.0.0.12** | UI con `reviews.own.edit.post` | Edición = `POST /OwnReviews/{appId}/Edit`. Despliega **DLL + ASF-ui juntos**; si no, Editar permanece oculto hasta que la DLL anuncie `reviews.own.edit.post`. |
 
 Cada GitHub Release se compila y verifica contra **un tag exacto** de ArchiSteamFarm. Instala el ZIP del release que coincida con tu `ArchiSteamFarm.exe`. Los tags antiguos (p. ej. `v1.1.51`) siguen disponibles para esa línea de ASF.
 

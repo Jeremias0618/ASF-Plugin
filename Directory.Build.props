@@ -14,7 +14,7 @@
 			- Renovate customManagers (optional)
 			Do not duplicate this value in ci.yml / release.yml.
 		-->
-		<ASFTargetVersion>6.3.10.3</ASFTargetVersion>
+		<ASFTargetVersion>7.0.0.12</ASFTargetVersion>
 		<!-- Deterministic builds in CI -->
 		<ContinuousIntegrationBuild Condition="'$(CI)' == 'true' OR '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
 	</PropertyGroup>
