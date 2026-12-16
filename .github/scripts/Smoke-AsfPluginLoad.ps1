@@ -23,10 +23,10 @@ if (-not (Test-Path -LiteralPath $PluginDll)) {
 $expected = [version]$ExpectedAsfVersion
 Write-Host "Smoke load: plugin=$PluginDll ASF=$ExpectedAsfVersion"
 
-$isWindows = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
+$runningOnWindows = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
 	[System.Runtime.InteropServices.OSPlatform]::Windows
 )
-$asset = if ($isWindows) { "ASF-win-x64.zip" } else { "ASF-linux-x64.zip" }
+$asset = if ($runningOnWindows) { "ASF-win-x64.zip" } else { "ASF-linux-x64.zip" }
 $downloadUrl = "https://github.com/JustArchiNET/ArchiSteamFarm/releases/download/$ExpectedAsfVersion/$asset"
 
 if ([string]::IsNullOrWhiteSpace($WorkRoot)) {
@@ -76,7 +76,7 @@ try {
 	New-Item -ItemType Directory -Force -Path $asfHome | Out-Null
 	Expand-Archive -LiteralPath $zipPath -DestinationPath $asfHome -Force
 
-	$exeName = if ($isWindows) { "ArchiSteamFarm.exe" } else { "ArchiSteamFarm" }
+	$exeName = if ($runningOnWindows) { "ArchiSteamFarm.exe" } else { "ArchiSteamFarm" }
 	$exe = Get-ChildItem -Path $asfHome -Filter $exeName -Recurse -File |
 		Where-Object { $_.DirectoryName -notmatch '[\\/]config([\\/]|$)' } |
 		Select-Object -First 1
@@ -119,7 +119,7 @@ try {
 "@
 	Set-Content -LiteralPath (Join-Path $configDir "$botName.json") -Value $botJson -Encoding utf8
 
-	if (-not $isWindows) {
+	if (-not $runningOnWindows) {
 		& chmod +x $exe.FullName
 	}
 

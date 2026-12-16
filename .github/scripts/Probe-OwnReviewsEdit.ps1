@@ -11,10 +11,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $PluginDll = (Resolve-Path -LiteralPath $PluginDll).Path
-$isWindows = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
+$runningOnWindows = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
 	[System.Runtime.InteropServices.OSPlatform]::Windows
 )
-$asset = if ($isWindows) { "ASF-win-x64.zip" } else { "ASF-linux-x64.zip" }
+$asset = if ($runningOnWindows) { "ASF-win-x64.zip" } else { "ASF-linux-x64.zip" }
 $downloadUrl = "https://github.com/JustArchiNET/ArchiSteamFarm/releases/download/$ExpectedAsfVersion/$asset"
 $WorkRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("asf-edit-probe-" + [guid]::NewGuid().ToString("n"))
 $ipcPassword = "ci-edit-" + [guid]::NewGuid().ToString("n").Substring(0, 12)
@@ -30,7 +30,7 @@ try {
 	$asfHome = Join-Path $WorkRoot "asf"
 	Expand-Archive -LiteralPath $zipPath -DestinationPath $asfHome -Force
 
-	$exeName = if ($isWindows) { "ArchiSteamFarm.exe" } else { "ArchiSteamFarm" }
+	$exeName = if ($runningOnWindows) { "ArchiSteamFarm.exe" } else { "ArchiSteamFarm" }
 	$exe = Get-ChildItem -Path $asfHome -Filter $exeName -Recurse -File |
 		Where-Object { $_.DirectoryName -notmatch '[\\/]config([\\/]|$)' } |
 		Select-Object -First 1
@@ -49,7 +49,7 @@ try {
 "@
 	Set-Content (Join-Path $configDir "$botName.json") -Encoding utf8 -Value '{ "Enabled": false }'
 
-	if (-not $isWindows) { & chmod +x $exe.FullName }
+	if (-not $runningOnWindows) { & chmod +x $exe.FullName }
 
 	$stdoutLog = Join-Path $WorkRoot "stdout.log"
 	$asfProcess = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName `
