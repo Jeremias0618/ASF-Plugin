@@ -242,22 +242,22 @@ jobs:
           git push -u origin "$branch"
 
           cat > /tmp/pr-body.md <<EOF
-## Summary
-- Bump ASF target **${current} → ${latest}** ([ArchiSteamFarm ${latest}](https://github.com/JustArchiNET/ArchiSteamFarm/releases/tag/${latest})).
-- Bump plugin version **${plugin} → ${new_plugin}** so a matching GitHub Release can be published after merge.
+          ## Summary
+          - Bump ASF target **${current} → ${latest}** ([ArchiSteamFarm ${latest}](https://github.com/JustArchiNET/ArchiSteamFarm/releases/tag/${latest})).
+          - Bump plugin version **${plugin} → ${new_plugin}** so a matching GitHub Release can be published after merge.
 
-## Notes
-- Single source of truth: \`Directory.Build.props\` → \`ASFTargetVersion\`.
-- CI must build + verify ASF bind + official ASF load smoke (\`Status\` HTTP 200) against tag \`${latest}\` before merge.
-- After merge, \`Release on version bump\` creates tag \`v${new_plugin}\` **only after** a green build and publishes \`ASFBotSocial.zip\` + \`asf-compatibility.json\`.
-- This PR must not modify \`.github/workflows\` (allowlisted files only).
-- If Plugin CI waits on **Approve workflows to run**, set variable \`ASF_UPDATER_APP_ID\` and secret \`ASF_UPDATER_APP_PRIVATE_KEY\` so checks start automatically.
+          ## Notes
+          - Single source of truth: \`Directory.Build.props\` → \`ASFTargetVersion\`.
+          - CI must build + verify ASF bind + official ASF load smoke (\`Status\` HTTP 200) against tag \`${latest}\` before merge.
+          - After merge, \`Release on version bump\` creates tag \`v${new_plugin}\` **only after** a green build and publishes \`ASFBotSocial.zip\` + \`asf-compatibility.json\`.
+          - This PR must not modify \`.github/workflows\` (allowlisted files only).
+          - If Plugin CI waits on **Approve workflows to run**, set variable \`ASF_UPDATER_APP_ID\` and secret \`ASF_UPDATER_APP_PRIVATE_KEY\` so checks start automatically.
 
-## Test plan
-- [ ] Plugin CI passes (build + ASF bind verify + official ASF load smoke with Status)
-- [ ] Manual smoke optional: DLL loads in ArchiSteamFarm.exe **${latest}**
-- [ ] \`GET /Api/BotSocial/{bot}/Status\` responds after restart
-EOF
+          ## Test plan
+          - [ ] Plugin CI passes (build + ASF bind verify + official ASF load smoke with Status)
+          - [ ] Manual smoke optional: DLL loads in ArchiSteamFarm.exe **${latest}**
+          - [ ] \`GET /Api/BotSocial/{bot}/Status\` responds after restart
+          EOF
 
           gh label create "asf-bump" --repo "$REPO" --description "Automated ArchiSteamFarm version bump" --color "0E8A16" 2>/dev/null || true
 
