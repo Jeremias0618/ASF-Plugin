@@ -86,6 +86,7 @@ internal sealed class GamesService {
 			// has_community_visible_stats is unreliable; mirror Stats and query progress.
 			Player player = unified.CreateService<Player>();
 			Dictionary<uint, (uint Unlocked, uint Total)> progress = await GetAchievementsProgressAsync(
+				unified,
 				player,
 				bot.SteamID,
 				merged.Keys.ToList(),
@@ -271,6 +272,7 @@ internal sealed class GamesService {
 			}
 
 			Dictionary<uint, (uint Unlocked, uint Total)> achievements = await GetAchievementsProgressAsync(
+				unified,
 				player,
 				bot.SteamID,
 				merged.Keys.ToList(),
@@ -854,6 +856,7 @@ internal sealed class GamesService {
 	}
 
 	private static async Task<Dictionary<uint, (uint Unlocked, uint Total)>> GetAchievementsProgressAsync(
+		SteamUnifiedMessages unified,
 		Player player,
 		ulong steamId,
 		IReadOnlyList<uint> appIds,
@@ -884,7 +887,11 @@ internal sealed class GamesService {
 
 			try {
 				SteamUnifiedMessages.ServiceMethodResponse<CPlayer_GetAchievementsProgress_Response> response =
-					await player.GetAchievementsProgress(request).ToLongRunningTask().ConfigureAwait(false);
+					await unified.SendMessage<CPlayer_GetAchievementsProgress_Request, CPlayer_GetAchievementsProgress_Response>(
+						"Player.GetAchievementsProgress#1",
+						request,
+						player.Model
+					).ToLongRunningTask().ConfigureAwait(false);
 
 				if (response.Result != EResult.OK) {
 					continue;
@@ -1302,7 +1309,11 @@ internal sealed class GamesService {
 			};
 
 			SteamUnifiedMessages.ServiceMethodResponse<CFamilyGroups_GetSharedLibraryApps_Response> sharedResponse =
-				await family.GetSharedLibraryApps(sharedRequest).ToLongRunningTask().ConfigureAwait(false);
+				await unified.SendMessage<CFamilyGroups_GetSharedLibraryApps_Request, CFamilyGroups_GetSharedLibraryApps_Response>(
+					"FamilyGroups.GetSharedLibraryApps#1",
+					sharedRequest,
+					family.Model
+				).ToLongRunningTask().ConfigureAwait(false);
 
 			if (sharedResponse.Result != EResult.OK) {
 				return map;

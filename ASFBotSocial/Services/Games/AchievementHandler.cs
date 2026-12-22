@@ -3,7 +3,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using ArchiSteamFarm.Core;
 using ArchiSteamFarm.Steam;
@@ -14,68 +15,263 @@ namespace ASFBotSocial.Services;
 
 /// <summary>
 /// SteamKit handler for ClientGetUserStats / ClientStoreUserStats2 (same protocol path as SAM / ASFAchievementManager).
+/// Isolates protobuf serialization behind NoInlining boundaries so handler exceptions or trimmed host APIs
+/// can never propagate to SteamClient.OnClientMsgReceived and disconnect the bot.
 /// </summary>
 internal sealed class AchievementHandler : ClientMsgHandler {
+	private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
 	private static readonly ConcurrentDictionary<Bot, AchievementHandler> Handlers = new();
 
-	internal static void Register(Bot bot, AchievementHandler handler) => Handlers[bot] = handler;
+	private readonly string botName;
+	private readonly ConcurrentDictionary<ulong, TaskCompletionSource<CMsgClientGetUserStatsResponse?>> pendingGetStats = new();
+	private readonly ConcurrentDictionary<ulong, TaskCompletionSource<bool>> pendingStoreStats = new();
+	private volatile string? unavailableReason;
+
+	internal AchievementHandler(string botName = "") {
+		this.botName = botName ?? "";
+	}
+
+	internal string? UnavailableReason => unavailableReason;
+
+	internal static void Register(Bot bot, AchievementHandler handler) {
+		ArgumentNullException.ThrowIfNull(bot);
+		ArgumentNullException.ThrowIfNull(handler);
+
+		if (Handlers.TryGetValue(bot, out AchievementHandler? previous) && !ReferenceEquals(previous, handler)) {
+			previous.CancelAllPending();
+		}
+
+		Handlers[bot] = handler;
+	}
+
+	internal static void Unregister(Bot? bot) {
+		if ((bot != null) && Handlers.TryRemove(bot, out AchievementHandler? handler)) {
+			handler.CancelAllPending();
+		}
+	}
+
+	internal static void CancelPending(Bot? bot) {
+		if ((bot != null) && Handlers.TryGetValue(bot, out AchievementHandler? handler)) {
+			handler.CancelAllPending();
+		}
+	}
 
 	internal static AchievementHandler? For(Bot bot) => Handlers.TryGetValue(bot, out AchievementHandler? handler) ? handler : null;
 
-	public override void HandleMsg(IPacketMsg packetMsg) {
-		ArgumentNullException.ThrowIfNull(packetMsg);
+	internal int PendingCount => pendingGetStats.Count + pendingStoreStats.Count;
 
-		switch (packetMsg.MsgType) {
-			case EMsg.ClientGetUserStatsResponse: {
-				ClientMsgProtobuf<CMsgClientGetUserStatsResponse> message = new(packetMsg);
-				Client.PostCallback(new GetUserStatsCallback(packetMsg.TargetJobID, message.Body));
-				break;
+	internal void CancelAllPending() {
+		foreach (KeyValuePair<ulong, TaskCompletionSource<CMsgClientGetUserStatsResponse?>> entry in pendingGetStats) {
+			if (pendingGetStats.TryRemove(entry.Key, out TaskCompletionSource<CMsgClientGetUserStatsResponse?>? tcs)) {
+				tcs.TrySetResult(null);
 			}
-			case EMsg.ClientStoreUserStatsResponse: {
-				ClientMsgProtobuf<CMsgClientStoreUserStatsResponse> message = new(packetMsg);
-				Client.PostCallback(new StoreUserStatsCallback(packetMsg.TargetJobID, message.Body));
-				break;
+		}
+
+		foreach (KeyValuePair<ulong, TaskCompletionSource<bool>> entry in pendingStoreStats) {
+			if (pendingStoreStats.TryRemove(entry.Key, out TaskCompletionSource<bool>? tcs)) {
+				tcs.TrySetResult(false);
 			}
 		}
 	}
 
-	internal async Task<CMsgClientGetUserStatsResponse?> GetUserStatsAsync(Bot bot, uint appId) {
-		if (!Client.IsConnected) {
+	/// <summary>
+	/// Hot path invoked for every incoming Steam packet (including login).
+	/// Must not reference protobuf message types or serializers directly so JIT compilation of HandleMsg
+	/// cannot fail even if host protobuf APIs change or are trimmed.
+	/// </summary>
+	public override void HandleMsg(IPacketMsg packetMsg) {
+		if (packetMsg == null) {
+			return;
+		}
+
+		switch (packetMsg.MsgType) {
+			case EMsg.ClientGetUserStatsResponse:
+				TryHandleGetUserStatsResponse(packetMsg);
+				break;
+			case EMsg.ClientStoreUserStatsResponse:
+				TryHandleStoreUserStatsResponse(packetMsg);
+				break;
+		}
+	}
+
+	private void TryHandleGetUserStatsResponse(IPacketMsg packetMsg) {
+		try {
+			HandleGetUserStatsResponseCore(packetMsg);
+		} catch (Exception e) {
+			HandleDispatchFailure(EMsg.ClientGetUserStatsResponse, packetMsg, e);
+		}
+	}
+
+	private void TryHandleStoreUserStatsResponse(IPacketMsg packetMsg) {
+		try {
+			HandleStoreUserStatsResponseCore(packetMsg);
+		} catch (Exception e) {
+			HandleDispatchFailure(EMsg.ClientStoreUserStatsResponse, packetMsg, e);
+		}
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private void HandleGetUserStatsResponseCore(IPacketMsg packetMsg) {
+		ulong targetJobId = packetMsg.TargetJobID;
+
+		if (!pendingGetStats.TryRemove(targetJobId, out TaskCompletionSource<CMsgClientGetUserStatsResponse?>? tcs)) {
+			return;
+		}
+
+		try {
+			ClientMsgProtobuf<CMsgClientGetUserStatsResponse> message = new(packetMsg, SteamKitProtobuf.Model);
+			bool ok = (EResult) message.Body.eresult == EResult.OK;
+			tcs.TrySetResult(ok ? message.Body : null);
+		} catch {
+			tcs.TrySetResult(null);
+			throw;
+		}
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private void HandleStoreUserStatsResponseCore(IPacketMsg packetMsg) {
+		ulong targetJobId = packetMsg.TargetJobID;
+
+		if (!pendingStoreStats.TryRemove(targetJobId, out TaskCompletionSource<bool>? tcs)) {
+			return;
+		}
+
+		try {
+			ClientMsgProtobuf<CMsgClientStoreUserStatsResponse> message = new(packetMsg, SteamKitProtobuf.Model);
+			tcs.TrySetResult((EResult) message.Body.eresult == EResult.OK);
+		} catch {
+			tcs.TrySetResult(false);
+			throw;
+		}
+	}
+
+	private void HandleDispatchFailure(EMsg msgType, IPacketMsg packetMsg, Exception e) {
+		try {
+			ulong targetJobId = packetMsg.TargetJobID;
+
+			if (pendingGetStats.TryRemove(targetJobId, out TaskCompletionSource<CMsgClientGetUserStatsResponse?>? getTcs)) {
+				getTcs.TrySetResult(null);
+			}
+
+			if (pendingStoreStats.TryRemove(targetJobId, out TaskCompletionSource<bool>? storeTcs)) {
+				storeTcs.TrySetResult(false);
+			}
+		} catch {
+			// Ignore secondary failures when reading TargetJobID from a mocked/corrupt packet.
+		}
+
+		RecordHandlerException($"HandleMsg({msgType})", e);
+	}
+
+	private void RecordHandlerException(string stage, Exception e) {
+		if (e is TypeLoadException or MissingMemberException) {
+			unavailableReason ??= $"Achievements unavailable in this ASF build ({e.GetType().Name})";
+		}
+
+		string prefix = string.IsNullOrEmpty(botName) ? nameof(AchievementHandler) : $"{botName}/{nameof(AchievementHandler)}";
+
+		try {
+			ASF.ArchiLogger.LogGenericWarning($"{prefix} {stage} error (isolated; bot connection preserved): {e.GetType().Name}: {e.Message}");
+		} catch {
+			// Logger may be uninitialized in standalone unit/smoke harnesses.
+		}
+	}
+
+	internal async Task<CMsgClientGetUserStatsResponse?> GetUserStatsAsync(Bot bot, uint appId, CancellationToken cancellationToken = default) {
+		ArgumentNullException.ThrowIfNull(bot);
+
+		if ((unavailableReason != null) || (Client == null) || !Client.IsConnected) {
 			return null;
 		}
 
-		ClientMsgProtobuf<CMsgClientGetUserStats> request = new(EMsg.ClientGetUserStats) {
-			SourceJobID = Client.GetNextJobID(),
+		JobID jobId = Client.GetNextJobID();
+		ulong key = jobId;
+		TaskCompletionSource<CMsgClientGetUserStatsResponse?> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		pendingGetStats[key] = tcs;
+
+		try {
+			SendGetUserStatsCore(jobId, bot.SteamID, appId);
+
+			return await tcs.Task.WaitAsync(RequestTimeout, cancellationToken).ConfigureAwait(false);
+		} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+			throw;
+		} catch (TimeoutException) {
+			bot.ArchiLogger.LogGenericWarning($"GetUserStats timed out for app {appId}");
+
+			return null;
+		} catch (Exception e) {
+			RecordHandlerException(nameof(GetUserStatsAsync), e);
+
+			return null;
+		} finally {
+			pendingGetStats.TryRemove(key, out _);
+		}
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private void SendGetUserStatsCore(JobID jobId, ulong steamId, uint appId) {
+		ClientMsgProtobuf<CMsgClientGetUserStats> request = new(EMsg.ClientGetUserStats, SteamKitProtobuf.Model) {
+			SourceJobID = jobId,
 			Body = {
 				game_id = appId,
-				steam_id_for_user = bot.SteamID,
+				steam_id_for_user = steamId,
 			},
 		};
 
 		Client.Send(request);
-
-		try {
-			GetUserStatsCallback response = await new AsyncJob<GetUserStatsCallback>(Client, request.SourceJobID).ToLongRunningTask().ConfigureAwait(false);
-
-			return response.Success ? response.Body : null;
-		} catch (Exception e) {
-			bot.ArchiLogger.LogGenericWarning("GetUserStats failed: " + e.Message);
-
-			return null;
-		}
 	}
 
-	internal async Task<bool> StoreUserStatsAsync(Bot bot, uint appId, uint crcStats, IReadOnlyCollection<CMsgClientStoreUserStats2.Stats> stats) {
-		if (!Client.IsConnected || (stats.Count == 0)) {
+	internal async Task<bool> StoreUserStatsAsync(
+		Bot bot,
+		uint appId,
+		uint crcStats,
+		IReadOnlyCollection<CMsgClientStoreUserStats2.Stats> stats,
+		CancellationToken cancellationToken = default
+	) {
+		ArgumentNullException.ThrowIfNull(bot);
+
+		if ((unavailableReason != null) || (Client == null) || !Client.IsConnected || (stats == null) || (stats.Count == 0)) {
 			return false;
 		}
 
-		ClientMsgProtobuf<CMsgClientStoreUserStats2> request = new(EMsg.ClientStoreUserStats2) {
-			SourceJobID = Client.GetNextJobID(),
+		JobID jobId = Client.GetNextJobID();
+		ulong key = jobId;
+		TaskCompletionSource<bool> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		pendingStoreStats[key] = tcs;
+
+		try {
+			SendStoreUserStatsCore(jobId, bot.SteamID, appId, crcStats, stats);
+
+			return await tcs.Task.WaitAsync(RequestTimeout, cancellationToken).ConfigureAwait(false);
+		} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+			throw;
+		} catch (TimeoutException) {
+			bot.ArchiLogger.LogGenericWarning($"StoreUserStats timed out for app {appId}");
+
+			return false;
+		} catch (Exception e) {
+			RecordHandlerException(nameof(StoreUserStatsAsync), e);
+
+			return false;
+		} finally {
+			pendingStoreStats.TryRemove(key, out _);
+		}
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private void SendStoreUserStatsCore(
+		JobID jobId,
+		ulong steamId,
+		uint appId,
+		uint crcStats,
+		IReadOnlyCollection<CMsgClientStoreUserStats2.Stats> stats
+	) {
+		ClientMsgProtobuf<CMsgClientStoreUserStats2> request = new(EMsg.ClientStoreUserStats2, SteamKitProtobuf.Model) {
+			SourceJobID = jobId,
 			Body = {
 				game_id = appId,
-				settor_steam_id = bot.SteamID,
-				settee_steam_id = bot.SteamID,
+				settor_steam_id = steamId,
+				settee_steam_id = steamId,
 				explicit_reset = false,
 				crc_stats = crcStats,
 			},
@@ -83,16 +279,6 @@ internal sealed class AchievementHandler : ClientMsgHandler {
 
 		request.Body.stats.AddRange(stats);
 		Client.Send(request);
-
-		try {
-			StoreUserStatsCallback response = await new AsyncJob<StoreUserStatsCallback>(Client, request.SourceJobID).ToLongRunningTask().ConfigureAwait(false);
-
-			return response.Success;
-		} catch (Exception e) {
-			bot.ArchiLogger.LogGenericWarning("StoreUserStats failed: " + e.Message);
-
-			return false;
-		}
 	}
 
 	internal sealed class AchievementStat {
@@ -127,9 +313,14 @@ internal sealed class AchievementHandler : ClientMsgHandler {
 
 		List<AchievementStat> result = [];
 		uint index = 0;
+		List<KeyValue>? statsNodes = FindChild(keyValues, "stats")?.Children;
 
-		foreach (KeyValue stat in keyValues.Children.Find(static child => child.Name == "stats")?.Children ?? []) {
-			string? type = stat.Children.Find(static child => child.Name == "type")?.Value?.ToUpperInvariant();
+		if (statsNodes == null) {
+			return result;
+		}
+
+		foreach (KeyValue stat in statsNodes) {
+			string? type = FindChild(stat, "type")?.Value?.ToUpperInvariant();
 
 			if ((type != "4") && (type != "ACHIEVEMENTS")) {
 				continue;
@@ -139,26 +330,32 @@ internal sealed class AchievementHandler : ClientMsgHandler {
 				continue;
 			}
 
-			uint? statValue = response.stats.Find(item => item.stat_id == statNum)?.stat_value;
+			uint? statValue = TryGetResponseStatValue(response.stats, statNum);
+			List<KeyValue>? bitsNodes = FindChild(stat, "bits")?.Children;
 
-			foreach (KeyValue achievement in stat.Children.Find(static child => child.Name == "bits")?.Children ?? []) {
+			if (bitsNodes == null) {
+				continue;
+			}
+
+			foreach (KeyValue achievement in bitsNodes) {
 				if (!int.TryParse(achievement.Name, NumberStyles.Integer, CultureInfo.InvariantCulture, out int bitNum)) {
 					continue;
 				}
 
 				bool isSet = (statValue != null) && ((statValue & ((uint) 1 << bitNum)) != 0);
-				bool restricted = achievement.Children.Find(static child => (child.Name == "permission") && (child.Value != null)) != null;
-				KeyValue? progress = achievement.Children.Find(static child => child.Name == "progress");
-				string? dependancyName = progress?.Children.Find(static child => child.Name == "value")?.Children.Find(static child => child.Name == "operand1")?.Value;
-				_ = uint.TryParse(progress?.Children.Find(static child => child.Name == "max_val")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint dependancyValue);
+				KeyValue? permissionNode = FindChild(achievement, "permission");
+				bool restricted = permissionNode?.Value != null;
+				KeyValue? progress = FindChild(achievement, "progress");
+				string? dependancyName = FindChild(FindChild(progress, "value"), "operand1")?.Value;
+				_ = uint.TryParse(FindChild(progress, "max_val")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint dependancyValue);
 
-				KeyValue? display = achievement.Children.Find(static child => child.Name == "display");
-				string name = ReadLocalized(display?.Children.Find(static child => child.Name == "name")) ?? ("Achievement " + (index + 1).ToString(CultureInfo.InvariantCulture));
-				string description = ReadLocalized(display?.Children.Find(static child => child.Name == "desc")) ?? "";
-				string? icon = display?.Children.Find(static child => child.Name == "icon")?.Value;
-				string? iconGray = display?.Children.Find(static child => child.Name == "icon_gray")?.Value
-					?? display?.Children.Find(static child => child.Name == "icongray")?.Value;
-				string? apiName = achievement.Children.Find(static child => child.Name == "name")?.Value;
+				KeyValue? display = FindChild(achievement, "display");
+				string name = ReadLocalized(FindChild(display, "name")) ?? ("Achievement " + (index + 1).ToString(CultureInfo.InvariantCulture));
+				string description = ReadLocalized(FindChild(display, "desc")) ?? "";
+				string? icon = FindChild(display, "icon")?.Value;
+				string? iconGray = FindChild(display, "icon_gray")?.Value
+					?? FindChild(display, "icongray")?.Value;
+				string? apiName = FindChild(achievement, "name")?.Value;
 
 				result.Add(
 					new AchievementStat {
@@ -180,8 +377,8 @@ internal sealed class AchievementHandler : ClientMsgHandler {
 			}
 		}
 
-		foreach (KeyValue stat in keyValues.Children.Find(static child => child.Name == "stats")?.Children ?? []) {
-			string? type = stat.Children.Find(static child => child.Name == "type")?.Value?.ToUpperInvariant();
+		foreach (KeyValue stat in statsNodes) {
+			string? type = FindChild(stat, "type")?.Value?.ToUpperInvariant();
 
 			if ((type != "1") && (type != "INT")) {
 				continue;
@@ -191,14 +388,14 @@ internal sealed class AchievementHandler : ClientMsgHandler {
 				continue;
 			}
 
-			bool restricted = int.TryParse(stat.Children.Find(static child => child.Name == "permission")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int permission) && (permission > 1);
-			string? name = stat.Children.Find(static child => child.Name == "name")?.Value;
+			bool restricted = int.TryParse(FindChild(stat, "permission")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int permission) && (permission > 1);
+			string? name = FindChild(stat, "name")?.Value;
 
 			if (string.IsNullOrEmpty(name)) {
 				continue;
 			}
 
-			AchievementStat? parent = result.Find(item => item.DependancyName == name);
+			AchievementStat? parent = FindByDependencyName(result, name);
 
 			if (parent == null) {
 				continue;
@@ -219,7 +416,7 @@ internal sealed class AchievementHandler : ClientMsgHandler {
 		AchievementStat achievement,
 		bool unlock
 	) {
-		CMsgClientStoreUserStats2.Stats? current = buffer.Find(stat => stat.stat_id == achievement.StatNum);
+		CMsgClientStoreUserStats2.Stats? current = FindBufferedStat(buffer, achievement.StatNum);
 
 		if (current == null) {
 			current = new CMsgClientStoreUserStats2.Stats {
@@ -242,7 +439,7 @@ internal sealed class AchievementHandler : ClientMsgHandler {
 			yield break;
 		}
 
-		if (buffer.Find(stat => stat.stat_id == achievement.Dependancy) != null) {
+		if (FindBufferedStat(buffer, achievement.Dependancy) != null) {
 			yield break;
 		}
 
@@ -252,34 +449,84 @@ internal sealed class AchievementHandler : ClientMsgHandler {
 		};
 	}
 
-	private static string? ReadLocalized(KeyValue? node) {
-		if (node == null) {
+	private static KeyValue? FindChild(KeyValue? node, string name) {
+		List<KeyValue>? children = node?.Children;
+
+		if (children == null) {
 			return null;
 		}
 
-		string? spanish = node.Children.Find(static child => child.Name is "spanish" or "latam")?.Value;
-		string? english = node.Children.Find(static child => child.Name == "english")?.Value;
+		for (int i = 0; i < children.Count; i++) {
+			KeyValue child = children[i];
 
-		return !string.IsNullOrWhiteSpace(spanish) ? spanish : english ?? node.Children.FirstOrDefault()?.Value;
+			if (string.Equals(child.Name, name, StringComparison.Ordinal)) {
+				return child;
+			}
+		}
+
+		return null;
 	}
 
-	private sealed class GetUserStatsCallback : CallbackMsg {
-		internal readonly CMsgClientGetUserStatsResponse Body;
-		internal readonly bool Success;
-
-		internal GetUserStatsCallback(JobID jobID, CMsgClientGetUserStatsResponse body) {
-			JobID = jobID;
-			Body = body;
-			Success = (EResult) body.eresult == EResult.OK;
+	private static uint? TryGetResponseStatValue(List<CMsgClientGetUserStatsResponse.Stats>? stats, uint statNum) {
+		if (stats == null) {
+			return null;
 		}
+
+		for (int i = 0; i < stats.Count; i++) {
+			CMsgClientGetUserStatsResponse.Stats item = stats[i];
+
+			if (item.stat_id == statNum) {
+				return item.stat_value;
+			}
+		}
+
+		return null;
 	}
 
-	private sealed class StoreUserStatsCallback : CallbackMsg {
-		internal readonly bool Success;
+	private static AchievementStat? FindByDependencyName(List<AchievementStat> list, string dependencyName) {
+		for (int i = 0; i < list.Count; i++) {
+			AchievementStat item = list[i];
 
-		internal StoreUserStatsCallback(JobID jobID, CMsgClientStoreUserStatsResponse body) {
-			JobID = jobID;
-			Success = (EResult) body.eresult == EResult.OK;
+			if (string.Equals(item.DependancyName, dependencyName, StringComparison.Ordinal)) {
+				return item;
+			}
 		}
+
+		return null;
+	}
+
+	private static CMsgClientStoreUserStats2.Stats? FindBufferedStat(List<CMsgClientStoreUserStats2.Stats> buffer, uint statId) {
+		for (int i = 0; i < buffer.Count; i++) {
+			CMsgClientStoreUserStats2.Stats stat = buffer[i];
+
+			if (stat.stat_id == statId) {
+				return stat;
+			}
+		}
+
+		return null;
+	}
+
+	private static string? ReadLocalized(KeyValue? node) {
+		List<KeyValue>? children = node?.Children;
+
+		if ((children == null) || (children.Count == 0)) {
+			return null;
+		}
+
+		string? spanish = null;
+		string? english = null;
+
+		for (int i = 0; i < children.Count; i++) {
+			KeyValue child = children[i];
+
+			if ((spanish == null) && (child.Name is "spanish" or "latam")) {
+				spanish = child.Value;
+			} else if ((english == null) && (child.Name == "english")) {
+				english = child.Value;
+			}
+		}
+
+		return !string.IsNullOrWhiteSpace(spanish) ? spanish : english ?? children[0].Value;
 	}
 }

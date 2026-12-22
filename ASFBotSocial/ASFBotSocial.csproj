@@ -3,7 +3,7 @@
 		<OutputType>Library</OutputType>
 		<AssemblyName>ASFBotSocial</AssemblyName>
 		<RootNamespace>ASFBotSocial</RootNamespace>
-		<Version>1.1.53</Version>
+		<Version>1.1.54</Version>
 		<Authors>Jeremias0618</Authors>
 		<Description>ASF plugin: friends, games, wishlist and inventory transfer IPC for ASF-ui Bot Social Hub.</Description>
 		<!-- ASFTargetVersion is defined once in Directory.Build.props -->

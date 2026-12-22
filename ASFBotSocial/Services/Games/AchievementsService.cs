@@ -27,11 +27,11 @@ internal sealed class AchievementsService {
 
 		AchievementHandler? handler = AchievementHandler.For(bot);
 
-		if ((handler == null) || !bot.IsConnectedAndLoggedOn) {
+		if ((handler == null) || !bot.IsConnectedAndLoggedOn || (handler.UnavailableReason != null)) {
 			return null;
 		}
 
-		CMsgClientGetUserStatsResponse? raw = await handler.GetUserStatsAsync(bot, appId).ConfigureAwait(false);
+		CMsgClientGetUserStatsResponse? raw = await handler.GetUserStatsAsync(bot, appId, cancellationToken).ConfigureAwait(false);
 
 		if (raw == null) {
 			return null;
@@ -138,7 +138,11 @@ internal sealed class AchievementsService {
 			return fail("Bot is not connected");
 		}
 
-		CMsgClientGetUserStatsResponse? raw = await handler.GetUserStatsAsync(bot, appId).ConfigureAwait(false);
+		if (handler.UnavailableReason is { } unavailable) {
+			return fail(unavailable);
+		}
+
+		CMsgClientGetUserStatsResponse? raw = await handler.GetUserStatsAsync(bot, appId, cancellationToken).ConfigureAwait(false);
 
 		if (raw == null) {
 			return fail("Could not load achievements");
@@ -167,7 +171,7 @@ internal sealed class AchievementsService {
 		uint planned = 0;
 
 		foreach (uint index in wanted.OrderBy(static value => value)) {
-			AchievementHandler.AchievementStat? row = parsed.Find(item => item.Index == index);
+			AchievementHandler.AchievementStat? row = FindByIndex(parsed, index);
 
 			if (row == null) {
 				notes.Add("#" + index.ToString(CultureInfo.InvariantCulture) + " out of range");
@@ -200,7 +204,11 @@ internal sealed class AchievementsService {
 			};
 		}
 
-		bool ok = await handler.StoreUserStatsAsync(bot, appId, raw.crc_stats, statsToSet).ConfigureAwait(false);
+		bool ok = await handler.StoreUserStatsAsync(bot, appId, raw.crc_stats, statsToSet, cancellationToken).ConfigureAwait(false);
+
+		if (!ok && (handler.UnavailableReason is { } storeUnavailable)) {
+			return fail(storeUnavailable);
+		}
 
 		return new AchievementMutationResponse {
 			Success = ok,
@@ -251,7 +259,11 @@ internal sealed class AchievementsService {
 			};
 
 			SteamUnifiedMessages.ServiceMethodResponse<CPlayer_GetGameAchievements_Response> response =
-				await player.GetGameAchievements(request).ToLongRunningTask().ConfigureAwait(false);
+				await unified.SendMessage<CPlayer_GetGameAchievements_Request, CPlayer_GetGameAchievements_Response>(
+					"Player.GetGameAchievements#1",
+					request,
+					player.Model
+				).ToLongRunningTask().ConfigureAwait(false);
 
 			if (response.Result != EResult.OK) {
 				return list;
@@ -321,6 +333,18 @@ internal sealed class AchievementsService {
 	}
 
 	private static string NormalizeKey(string value) => value.Trim().ToLowerInvariant();
+
+	private static AchievementHandler.AchievementStat? FindByIndex(List<AchievementHandler.AchievementStat> list, uint index) {
+		for (int i = 0; i < list.Count; i++) {
+			AchievementHandler.AchievementStat item = list[i];
+
+			if (item.Index == index) {
+				return item;
+			}
+		}
+
+		return null;
+	}
 
 	private sealed class Meta {
 		internal string? ApiName { get; init; }

@@ -233,7 +233,19 @@ try {
 		throw "ASFBotSocial /Status did not return a valid contract within ${TimeoutSec}s. Last error: $lastError`n$tail"
 	}
 
-	Write-Host "OK: official ASF $expected loaded the plugin and Status answered with the expected contract (no Steam accounts)."
+	# Stop ASF before inspecting/extracting its single-file executable on Windows (avoids file-share locks).
+	if ($asfProcess -and -not $asfProcess.HasExited) {
+		try { Stop-Process -Id $asfProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
+		Start-Sleep -Seconds 1
+	}
+
+	$handlerSmoke = Join-Path $PSScriptRoot "Verify-AsfHandlerSmoke.ps1"
+	& $handlerSmoke -PluginDll $PluginDll -OfficialAsfExecutable $exe.FullName
+	if ($LASTEXITCODE -ne 0) {
+		throw "Simulated SteamKit2 handler & trim regression check failed against official ASF $expected"
+	}
+
+	Write-Host "OK: official ASF $expected loaded the plugin, Status answered, and simulated SteamKit2 handler regression checks passed."
 	$exitCode = 0
 }
 catch {

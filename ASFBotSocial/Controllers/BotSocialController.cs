@@ -833,7 +833,9 @@ public sealed class BotSocialController : ArchiController {
 		GameAchievementsResponse? payload = await Achievements.ListAsync(bot, appId, cancellationToken).ConfigureAwait(false);
 
 		if (payload == null) {
-			return StatusCode((int) HttpStatusCode.ServiceUnavailable, new GenericResponse(false, "Achievements unavailable"));
+			string reason = AchievementHandler.For(bot)?.UnavailableReason ?? "Achievements unavailable";
+
+			return StatusCode((int) HttpStatusCode.ServiceUnavailable, new GenericResponse(false, reason));
 		}
 
 		Dictionary<string, GameAchievementsResponse> result = new(1, BotNameComparer) {

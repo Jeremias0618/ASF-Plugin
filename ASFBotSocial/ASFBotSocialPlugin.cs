@@ -13,7 +13,7 @@ using SteamKit2;
 namespace ASFBotSocial;
 
 [Export(typeof(IPlugin))]
-internal sealed class ASFBotSocialPlugin : IBotSteamClient {
+internal sealed class ASFBotSocialPlugin : IBotSteamClient, IBotConnection, IBot {
 	[JsonInclude]
 	public string Name => nameof(ASFBotSocial);
 
@@ -26,10 +26,26 @@ internal sealed class ASFBotSocialPlugin : IBotSteamClient {
 		return Task.CompletedTask;
 	}
 
+	public Task OnBotInit(Bot bot, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+	public Task OnBotDestroy(Bot bot, CancellationToken cancellationToken = default) {
+		AchievementHandler.Unregister(bot);
+
+		return Task.CompletedTask;
+	}
+
+	public Task OnBotLoggedOn(Bot bot, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+	public Task OnBotDisconnected(Bot bot, EResult reason, CancellationToken cancellationToken = default) {
+		AchievementHandler.CancelPending(bot);
+
+		return Task.CompletedTask;
+	}
+
 	public Task OnBotSteamCallbacksInit(Bot bot, CallbackManager callbackManager, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
 	public Task<IReadOnlyCollection<ClientMsgHandler>?> OnBotSteamHandlersInit(Bot bot, CancellationToken cancellationToken = default) {
-		AchievementHandler handler = new();
+		AchievementHandler handler = new(bot.BotName);
 		AchievementHandler.Register(bot, handler);
 
 		return Task.FromResult<IReadOnlyCollection<ClientMsgHandler>?>([handler]);
