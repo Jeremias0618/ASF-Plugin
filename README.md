@@ -44,7 +44,7 @@
 
 | Path | Role | Version |
 |------|------|---------|
-| `ASFBotSocial/` | IPC JSON: friends, community, games, wishlist, inventory transfer, trade offers | **1.1.51** | 
+| `ASFBotSocial/` | IPC JSON: friends, community, games, wishlist, inventory transfer, trade offers | **1.1.55** | 
 
 Consumed by [ASF-ui](https://github.com/Jeremias0618/ASF-ui) bot social modals (`/bot/:name/…`).
 
@@ -164,7 +164,7 @@ Auth: same as ASF IPC (`Authentication` / `IPCPassword`).
 | Area | Examples |
 |------|----------|
 | Status | `GET /Status` |
-| Friends | `GET /Friends`, `POST /Friends/Add\|Remove` |
+| Friends | `GET /Friends`, `POST /Friends/Add\|Remove` (`GET /Friends` answers `503` instead of an empty list until Steam has delivered the friends list of the current session) |
 | Community | Groups, Followers, Curators, Reviews, SharedFiles |
 | Games | Library, Search, Stats, Achievements, Add, DiscoveryQueue |
 | Wishlist | List / Add / Remove / FollowAndAdd |
@@ -228,7 +228,7 @@ Each GitHub Release of this repo is built and bind-checked against **one exact**
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| **Plugin CI** | push/PR to `main`/`develop` | Release build against the **exact** `ASFTargetVersion` tag, assembly bind check, official ASF load smoke (no Steam accounts), DLL artifact |
+| **Plugin CI** | push/PR to `main`/`develop` | Release build against the **exact** `ASFTargetVersion` tag, assembly bind check, official ASF load smoke (no Steam accounts), audit of every type/member/field the DLL references against the official **trimmed** ASF binary plus simulated Steam packet tests (any missing reference fails the build and blocks releases), DLL artifact |
 | **Update ASF target** | daily 06:00 UTC (01:00 Peru) + manual | If a **newer** stable ASF exists than `main`, open **one** PR (`chore/asf-<version>`). A second run reports the existing PR URL and does **not** force-push. Prereleases only via manual `include_prereleases` / `force_version`. Diagnostic: `dry_run`. |
 | **Release on version bump** | push to `main` (version props) + manual | Primary publisher: build `GITHUB_SHA` → tag `vX.Y.Z` → `ASFBotSocial.zip`. Existing complete releases are validated (SHA + ZIP) and skipped; incomplete releases fail loudly. |
 | **Plugin Release** | manual (`tag` required) | Recovery path only (no tag-push publisher). Resolves the tag **before** checkout. |

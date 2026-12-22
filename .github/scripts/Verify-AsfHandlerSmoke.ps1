@@ -1,11 +1,12 @@
 #!/usr/bin/env pwsh
 # Regression harness against the OFFICIAL trimmed ArchiSteamFarm single-file binary (no Steam accounts):
 # 1) Extracts bundled assemblies from the official ASF executable (Windows PE or Linux ELF).
-# 2) Audits every TypeRef & MemberRef (with exact parameter types) in ASFBotSocialPlugin,
-#    AchievementHandler, and AchievementsService against the official trimmed bundle.
+# 2) Audits EVERY TypeRef, MemberRef (methods/ctors with exact parameter types) and field reference of the
+#    whole ASFBotSocial.dll metadata table (closures, async state machines and attribute ctors included)
+#    against the official trimmed bundle. Any missing reference fails the run (blocks CI / release).
 # 3) Loads ASFBotSocial.dll + official trimmed SteamKit2.dll/ArchiSteamFarm.dll and runs
 #    simulated packet-dispatch, round-trip serialization, corrupt-packet exception isolation,
-#    and pending-request lifecycle tests.
+#    pending-request lifecycle, friends cache and HTML entity decoding tests.
 param(
 	[Parameter(Mandatory = $true)][string] $PluginDll,
 	[Parameter(Mandatory = $true)][string] $OfficialAsfExecutable
@@ -80,13 +81,19 @@ static class Program {
 
 		int metadataErrors = VerifyTrimmedMetadata(pluginPath, bundleDir);
 		if (metadataErrors > 0) {
-			Console.Error.WriteLine($"FAIL: {metadataErrors} missing/trimmed host reference(s) detected in plugin handler/achievement types");
+			Console.Error.WriteLine($"FAIL: {metadataErrors} missing/trimmed host reference(s) detected in ASFBotSocial.dll");
 			return 1;
 		}
-		Console.WriteLine("OK: 0 trimmed/missing TypeRefs or MemberRefs in ASFBotSocialPlugin, AchievementHandler, AchievementsService");
+		Console.WriteLine("OK: 0 trimmed/missing TypeRefs, MemberRefs or fields in the whole ASFBotSocial.dll");
 
 		await RunSimulatedHandlerTestsAsync(pluginPath, bundleDir).ConfigureAwait(false);
 		Console.WriteLine("OK: simulated SteamKit2 packet dispatch, round-trip stats, exception isolation, and pending-request cleanup passed");
+
+		RunFriendsCacheTests(pluginPath, bundleDir);
+		Console.WriteLine("OK: friends cache (full/incremental list, persona state, clan filter, corrupt packet, reset) passed");
+
+		RunHtmlEntitiesTests(pluginPath, bundleDir);
+		Console.WriteLine("OK: HtmlEntities.Decode parity cases passed");
 		return 0;
 	}
 
@@ -182,74 +189,94 @@ static class Program {
 		SigTypeProvider sigDecoder = new();
 		int errors = 0;
 
+		// IL scan of EVERY method body (including compiler-generated closures, lambdas, iterators and async
+		// state machines, which are nested TypeDefinitions) only to annotate which plugin code uses each reference.
+		Dictionary<MemberReferenceHandle, SortedSet<string>> users = [];
+		int scannedTypes = 0;
+		int compilerGeneratedTypes = 0;
+
 		foreach (TypeDefinitionHandle tdh in mr.TypeDefinitions) {
 			string callerType = GetTypeDefDisplay(mr, tdh);
-			if (!callerType.StartsWith("ASFBotSocialPlugin", StringComparison.Ordinal)
-				&& !callerType.StartsWith("AchievementHandler", StringComparison.Ordinal)
-				&& !callerType.StartsWith("AchievementsService", StringComparison.Ordinal)) {
-				continue;
-			}
+			scannedTypes++;
+			if (callerType.Contains('<')) compilerGeneratedTypes++;
 
-			TypeDefinition td = mr.GetTypeDefinition(tdh);
-			foreach (MethodDefinitionHandle mdh in td.GetMethods()) {
+			foreach (MethodDefinitionHandle mdh in mr.GetTypeDefinition(tdh).GetMethods()) {
 				MethodDefinition md = mr.GetMethodDefinition(mdh);
 				if (md.RelativeVirtualAddress == 0) continue;
-				string callerMethod = mr.GetString(md.Name);
+				string caller = callerType + "." + mr.GetString(md.Name);
 				byte[] il = ppe.GetMethodBody(md.RelativeVirtualAddress).GetILBytes()!;
 
 				for (int i = 0; i < il.Length;) {
 					byte op = il[i++];
+					int? tok = null;
 					if (op == 0xFE) {
 						byte op2 = il[i++];
-						if (op2 is 0x15 or 0x16 or 0x1C or 0x06 or 0x07) {
-							int tok = BitConverter.ToInt32(il, i); i += 4;
-							CheckToken(tok, callerType, callerMethod);
-						} else if (op2 is >= 0x09 and <= 0x0E) {
-							i += 2;
-						}
-						continue;
-					}
-
-					if (op is 0x28 or 0x6F or 0x73 or 0x7B or 0x7C or 0x7D or 0x7E or 0x7F or 0x80 or 0x74 or 0x75 or 0x8C or 0xA5 or 0xD0) {
-						int tok = BitConverter.ToInt32(il, i); i += 4;
-						CheckToken(tok, callerType, callerMethod);
+						if (op2 is 0x06 or 0x07 or 0x15 or 0x16 or 0x1C) { tok = BitConverter.ToInt32(il, i); i += 4; }
+						else if (op2 is >= 0x09 and <= 0x0E) i += 2;
+					} else if (op is 0x28 or 0x29 or 0x6F or 0x70 or 0x71 or 0x73 or 0x74 or 0x75 or 0x79 or 0x7B or 0x7C or 0x7D or 0x7E or 0x7F or 0x80 or 0x81 or 0x8C or 0x8D or 0x8F or 0xA3 or 0xA4 or 0xA5 or 0xC2 or 0xC6 or 0xD0) {
+						tok = BitConverter.ToInt32(il, i); i += 4;
 					} else {
 						i += op switch {
 							0x0E or 0x0F or 0x10 or 0x11 or 0x12 or 0x13 or 0x1F or >= 0x2B and <= 0x37 or 0xDE => 1,
-							0x20 or 0x22 or >= 0x38 and <= 0x44 or 0x70 or 0x72 or 0x81 or 0x8D or 0x8F or 0xA3 or 0xA4 or 0xC2 or 0xC6 or 0xDD => 4,
+							0x20 or 0x22 or >= 0x38 and <= 0x44 or 0x72 or 0xDD => 4,
 							0x21 or 0x23 => 8,
 							0x45 => 4 + BitConverter.ToInt32(il, i) * 4,
 							_ => 0,
 						};
 					}
+
+					if (tok is not { } token) continue;
+					EntityHandle eh = MetadataTokens.EntityHandle(token);
+					if (eh.Kind == HandleKind.MethodSpecification) eh = mr.GetMethodSpecification((MethodSpecificationHandle) eh).Method;
+					if (eh.Kind != HandleKind.MemberReference) continue;
+					MemberReferenceHandle key = (MemberReferenceHandle) eh;
+					if (!users.TryGetValue(key, out SortedSet<string>? set)) users[key] = set = new(StringComparer.Ordinal);
+					set.Add(caller);
 				}
 			}
 		}
 
-		return errors;
-
-		void CheckToken(int tok, string callerType, string callerMethod) {
-			EntityHandle eh = MetadataTokens.EntityHandle(tok);
-			if (eh.Kind == HandleKind.MethodSpecification) {
-				eh = mr.GetMethodSpecification((MethodSpecificationHandle) eh).Method;
-			}
-			if (eh.Kind != HandleKind.MemberReference) return;
-
-			MemberReference mref = mr.GetMemberReference((MemberReferenceHandle) eh);
-			(string asmName, string ownerFullName) = GetParentTypeInfo(mr, mref.Parent);
-			if (string.IsNullOrEmpty(ownerFullName) || asmName == "ASFBotSocial") return;
-
-			Type? t = ResolveType(asmName, ownerFullName);
-			string mname = mr.GetString(mref.Name);
-			if (t == null) {
-				Console.Error.WriteLine($"  [{callerType}.{callerMethod}] MISSING TYPE: [{asmName}] {ownerFullName}::{mname}");
+		// 1) Every TypeRef in the metadata table (signatures, attributes, generic arguments, casts, locals).
+		// Forwarded types (System.Runtime -> System.Private.CoreLib, etc.) are resolved by searching all bundle assemblies.
+		int typeRefs = 0;
+		foreach (TypeReferenceHandle trh in mr.TypeReferences) {
+			(string asmName, string fullName) = Helpers.GetTypeRefInfo(mr, trh);
+			if (string.IsNullOrEmpty(asmName) || asmName == "ASFBotSocial") continue;
+			typeRefs++;
+			if (ResolveType(asmName, fullName) == null) {
+				Console.Error.WriteLine($"  MISSING TYPE: [{asmName}] {fullName}");
 				errors++;
-				return;
 			}
+		}
 
-			BlobReader br = mr.GetBlobReader(mref.Signature);
-			byte hdr = br.ReadByte();
-			if ((hdr & 0x0F) == 0x06) return;
+		// 2) Every MemberRef in the metadata table: methods, constructors (incl. custom attribute ctors) and fields,
+		// with exact parameter types. Generic parameters are wildcards and generic instantiations compare by definition.
+		int memberRefs = 0;
+		foreach (MemberReferenceHandle mrh in mr.MemberReferences) {
+			MemberReference mref = mr.GetMemberReference(mrh);
+			(string asmName, string ownerFullName) = GetParentTypeInfo(mr, mref.Parent);
+			if (string.IsNullOrEmpty(ownerFullName) || asmName == "ASFBotSocial") continue;
+			Type? t = ResolveType(asmName, ownerFullName);
+			if (t == null) continue; // reported as MISSING TYPE above
+			memberRefs++;
+
+			string mname = mr.GetString(mref.Name);
+			string where = users.TryGetValue(mrh, out SortedSet<string>? callers)
+				? string.Join(", ", callers.Take(4)) + (callers.Count > 4 ? $" (+{callers.Count - 4})" : "")
+				: "<metadata/attribute>";
+
+			if (mref.GetKind() == MemberReferenceKind.Field) {
+				bool found = false;
+				for (Type? cur = t; cur != null && !found; cur = cur.BaseType) {
+					found = cur.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+						.Any(f => f.Name == mname);
+				}
+				if (!found) {
+					Console.Error.WriteLine($"  [{where}] MISSING FIELD: {ownerFullName}::{mname}");
+					errors++;
+				}
+				continue;
+			}
 
 			MethodSignature<string> sig = mref.DecodeMethodSignature(sigDecoder, 0);
 			string[] wanted = sig.ParameterTypes.ToArray();
@@ -258,20 +285,33 @@ static class Program {
 				bool ok = t.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
 					.Any(c => ParamsMatch(c.GetParameters(), wanted));
 				if (!ok) {
-					Console.Error.WriteLine($"  [{callerType}.{callerMethod}] MISSING CTOR: {ownerFullName}::.ctor({string.Join(", ", wanted)})");
+					Console.Error.WriteLine($"  [{where}] MISSING CTOR: {ownerFullName}::.ctor({string.Join(", ", wanted)})");
 					errors++;
 				}
 			} else if (!MethodExists(t, mname, sig.GenericParameterCount, wanted)) {
-				Console.Error.WriteLine($"  [{callerType}.{callerMethod}] MISSING METHOD: {ownerFullName}::{mname}({string.Join(", ", wanted)})");
+				Console.Error.WriteLine($"  [{where}] MISSING METHOD: {ownerFullName}::{mname}({string.Join(", ", wanted)})");
 				errors++;
 			}
 		}
+
+		Console.WriteLine($"INFO: audited {typeRefs} TypeRefs and {memberRefs} MemberRefs used by {scannedTypes} plugin types ({compilerGeneratedTypes} compiler-generated)");
+		return errors;
+	}
+
+	private static (Assembly SteamKit2, Assembly Plugin)? officialLoad;
+
+	// One shared ALC: DispatchProxy cannot implement SteamKit2.IPacketMsg loaded from a second context.
+	private static (Assembly SteamKit2, Assembly Plugin) LoadOfficial(string pluginPath, string bundleDir) {
+		if (officialLoad is { } loaded) return loaded;
+		OfficialBundleLoadContext alc = new(bundleDir);
+		Assembly sk2 = alc.LoadFromAssemblyPath(Path.Combine(bundleDir, "SteamKit2.dll"));
+		Assembly plugin = alc.LoadFromAssemblyPath(pluginPath);
+		officialLoad = (sk2, plugin);
+		return (sk2, plugin);
 	}
 
 	private static async Task RunSimulatedHandlerTestsAsync(string pluginPath, string bundleDir) {
-		OfficialBundleLoadContext alc = new(bundleDir);
-		Assembly sk2 = alc.LoadFromAssemblyPath(Path.Combine(bundleDir, "SteamKit2.dll"));
-		Assembly pluginAsm = alc.LoadFromAssemblyPath(pluginPath);
+		(Assembly sk2, Assembly pluginAsm) = LoadOfficial(pluginPath, bundleDir);
 
 		Type handlerType = pluginAsm.GetType("ASFBotSocial.Services.AchievementHandler", throwOnError: true)!;
 		Type packetIface = sk2.GetType("SteamKit2.IPacketMsg", throwOnError: true)!;
@@ -448,6 +488,134 @@ static class Program {
 		int remaining = (int) handlerType.GetProperty("PendingCount", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!.GetValue(handler)!;
 		if (remaining != 0) {
 			throw new InvalidOperationException($"Expected PendingCount == 0 after cleanup, got {remaining}");
+		}
+	}
+
+	private static void RunFriendsCacheTests(string pluginPath, string bundleDir) {
+		(Assembly sk2, Assembly pluginAsm) = LoadOfficial(pluginPath, bundleDir);
+
+		Type handlerType = pluginAsm.GetType("ASFBotSocial.Services.FriendsCacheHandler", throwOnError: true)!;
+		Type packetIface = sk2.GetType("SteamKit2.IPacketMsg", throwOnError: true)!;
+		Type emsgType = sk2.GetType("SteamKit2.EMsg", throwOnError: true)!;
+		Type flagType = sk2.GetType("SteamKit2.EClientPersonaStateFlag", throwOnError: true)!;
+		Type cmpGeneric = sk2.GetType("SteamKit2.ClientMsgProtobuf`1", throwOnError: true)!;
+		Type packetProtoType = sk2.GetType("SteamKit2.PacketClientMsgProtobuf", throwOnError: true)!;
+		object model = sk2.GetType("SteamKit2.Internal.SteamKitProtobuf", throwOnError: true)!
+			.GetProperty("Model", BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
+
+		const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+		object handler = handlerType.GetConstructors(Any)[0].Invoke(["SmokeBot"]);
+		MethodInfo handleMsg = handlerType.GetMethod("HandleMsg", BindingFlags.Public | BindingFlags.Instance)!;
+		MethodInfo getPersona = handlerType.GetMethod("GetPersona", Any)!;
+		bool IsReady() => (bool) handlerType.GetProperty("IsReady", Any)!.GetValue(handler)!;
+		int Relationships() => (int) handlerType.GetProperty("RelationshipCount", Any)!.GetValue(handler)!;
+		int Personas() => (int) handlerType.GetProperty("PersonaCount", Any)!.GetValue(handler)!;
+		void Expect(bool condition, string message) { if (!condition) throw new InvalidOperationException("FriendsCache: " + message); }
+
+		object Packet(string emsgName, string bodyTypeName, Action<object> fill) {
+			Type bodyType = sk2.GetType(bodyTypeName, throwOnError: true)!;
+			object msg = Activator.CreateInstance(cmpGeneric.MakeGenericType(bodyType), Enum.Parse(emsgType, emsgName), model, 64)!;
+			fill(msg.GetType().GetProperty("Body")!.GetValue(msg)!);
+			byte[] raw = (byte[]) msg.GetType().GetMethod("Serialize")!.Invoke(msg, null)!;
+			return Activator.CreateInstance(packetProtoType, Enum.Parse(emsgType, emsgName), raw)!;
+		}
+
+		object FriendsList(bool incremental, params (ulong Id, uint Relationship)[] entries) => Packet("ClientFriendsList", "SteamKit2.Internal.CMsgClientFriendsList", body => {
+			body.GetType().GetProperty("bincremental")!.SetValue(body, incremental);
+			IList list = (IList) body.GetType().GetProperty("friends")!.GetValue(body)!;
+			Type friendType = sk2.GetType("SteamKit2.Internal.CMsgClientFriendsList+Friend", throwOnError: true)!;
+			foreach ((ulong id, uint relationship) in entries) {
+				object friend = Activator.CreateInstance(friendType)!;
+				friendType.GetProperty("ulfriendid")!.SetValue(friend, id);
+				friendType.GetProperty("efriendrelationship")!.SetValue(friend, relationship);
+				list.Add(friend);
+			}
+		});
+
+		uint Flags(params string[] names) => names.Aggregate(0U, (acc, n) => acc | Convert.ToUInt32(Enum.Parse(flagType, n)));
+
+		object PersonaState(uint flags, ulong id, uint state, string? name, byte[]? avatar) => Packet("ClientPersonaState", "SteamKit2.Internal.CMsgClientPersonaState", body => {
+			body.GetType().GetProperty("status_flags")!.SetValue(body, flags);
+			IList list = (IList) body.GetType().GetProperty("friends")!.GetValue(body)!;
+			Type friendType = sk2.GetType("SteamKit2.Internal.CMsgClientPersonaState+Friend", throwOnError: true)!;
+			object friend = Activator.CreateInstance(friendType)!;
+			friendType.GetProperty("friendid")!.SetValue(friend, id);
+			friendType.GetProperty("persona_state")!.SetValue(friend, state);
+			if (name != null) friendType.GetProperty("player_name")!.SetValue(friend, name);
+			if (avatar != null) friendType.GetProperty("avatar_hash")!.SetValue(friend, avatar);
+			list.Add(friend);
+		});
+
+		(string? Name, string? Avatar, string State, bool HasState)? Persona(ulong id) {
+			object? p = getPersona.Invoke(handler, [id]);
+			if (p == null) return null;
+			Type pt = p.GetType();
+			return ((string?) pt.GetProperty("Name")!.GetValue(p), (string?) pt.GetProperty("AvatarHash")!.GetValue(p),
+				pt.GetProperty("State")!.GetValue(p)!.ToString()!, (bool) pt.GetProperty("HasState")!.GetValue(p)!);
+		}
+
+		const ulong A = 76561197960265729UL, B = A + 1, C = A + 2, E = A + 3;
+		const ulong Clan = 103582791429521408UL;
+
+		// Login / unrelated packets must never throw.
+		handleMsg.Invoke(handler, [null]);
+		foreach (string name in new[] { "Multi", "ChannelEncryptRequest", "ClientLogOnResponse", "ClientAccountInfo", "ClientGetUserStatsResponse" }) {
+			handleMsg.Invoke(handler, [FakePacketProxy.Create(packetIface, Enum.Parse(emsgType, name), isProto: true, targetJobId: 0UL, data: [0x08, 0x00])]);
+		}
+		Expect(!IsReady(), "must not be ready before the first full friends list");
+
+		handleMsg.Invoke(handler, [FriendsList(false, (A, 3), (B, 2), (C, 4), (Clan, 3))]);
+		Expect(IsReady(), "full list must mark cache ready");
+		Expect(Relationships() == 3, $"full list expected 3 individual entries (clan filtered), got {Relationships()}");
+
+		handleMsg.Invoke(handler, [FriendsList(true, (C, 0), (E, 3))]);
+		Expect(Relationships() == 3, $"incremental update expected 3 entries, got {Relationships()}");
+
+		byte[] avatar = Enumerable.Range(1, 20).Select(static i => (byte) i).ToArray();
+		handleMsg.Invoke(handler, [PersonaState(Flags("Status", "PlayerName", "Presence"), A, 1, "  Alice  ", avatar)]);
+		var alice = Persona(A);
+		Expect(alice is { Name: "Alice", State: "Online", HasState: true }, $"persona A mismatch: {alice}");
+		Expect(alice!.Value.Avatar == Convert.ToHexStringLower(avatar), "avatar hash must be lowercase hex");
+
+		handleMsg.Invoke(handler, [PersonaState(Flags("PlayerName"), A, 0, "Alice2", null)]);
+		alice = Persona(A);
+		Expect(alice is { Name: "Alice2", State: "Online" }, $"name-only update must keep state/avatar: {alice}");
+		Expect(alice!.Value.Avatar == Convert.ToHexStringLower(avatar), "name-only update must keep avatar");
+
+		handleMsg.Invoke(handler, [PersonaState(Flags("Status", "Presence"), B, 0, null, new byte[20])]);
+		var bob = Persona(B);
+		Expect(bob is { Name: null, Avatar: null, State: "Offline", HasState: true }, $"persona B mismatch: {bob}");
+
+		// Corrupt packets are isolated and keep existing data.
+		handleMsg.Invoke(handler, [FakePacketProxy.Create(packetIface, Enum.Parse(emsgType, "ClientFriendsList"), isProto: true, targetJobId: 0UL, data: null, throwOnGetData: true)]);
+		handleMsg.Invoke(handler, [FakePacketProxy.Create(packetIface, Enum.Parse(emsgType, "ClientPersonaState"), isProto: true, targetJobId: 0UL, data: [0xFF, 0xFF, 0xFF])]);
+		Expect(IsReady() && Relationships() == 3 && Personas() == 2, "corrupt packets must not alter cache");
+
+		handlerType.GetMethod("Reset", Any)!.Invoke(handler, null);
+		Expect(!IsReady() && Relationships() == 0 && Personas() == 0, "Reset must clear readiness and data");
+	}
+
+	private static void RunHtmlEntitiesTests(string pluginPath, string bundleDir) {
+		Assembly pluginAsm = LoadOfficial(pluginPath, bundleDir).Plugin;
+		Type entities = pluginAsm.GetType("ASFBotSocial.Services.HtmlEntities", throwOnError: true)!;
+		MethodInfo decode = entities.GetMethod("Decode", BindingFlags.NonPublic | BindingFlags.Static)!;
+		string Decode(string s) => (string) decode.Invoke(null, [s])!;
+
+		List<string> cases = [
+			"", "plain text", "a &amp; b", "&lt;b&gt;bold&lt;/b&gt;", "&quot;x&quot; &#39;y&#39; &apos;z&apos;",
+			"&#x41;&#66;&#X43;", "caf&eacute; &ntilde; &Ntilde; &uuml;", "a&nbsp;b", "&hellip;&mdash;&ndash;&euro;&trade;&copy;",
+			"&unknown; & &amp &;", "&#128512; emoji", "&Omega;&sigmaf;&alpha;", "&&amp;&", "&#;&#x;&#abc;",
+		];
+		foreach (KeyValuePair<string, char> entry in (Dictionary<string, char>) entities.GetField("Named", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!) {
+			cases.Add($"[&{entry.Key};]");
+		}
+
+		foreach (string input in cases) {
+			string expected = System.Net.WebUtility.HtmlDecode(input);
+			string actual = Decode(input);
+			if (!string.Equals(expected, actual, StringComparison.Ordinal)) {
+				throw new InvalidOperationException($"HtmlEntities.Decode({input}) = '{actual}', WebUtility = '{expected}'");
+			}
 		}
 	}
 

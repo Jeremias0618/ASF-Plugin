@@ -64,6 +64,7 @@ internal sealed class OwnReviewsService {
 
 	private static readonly Regex ControlCharsRegex = new(@"[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 	private static readonly Regex TagRegex = new(@"<[^>]+>", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+	private static readonly Regex WhitespaceRunRegex = new(@"\s+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
 	// One write at a time per bot: a double click can never run two publishes / edits in parallel.
 	private static readonly ConcurrentDictionary<string, SemaphoreSlim> WriteGates = new(StringComparer.OrdinalIgnoreCase);
@@ -411,7 +412,7 @@ internal sealed class OwnReviewsService {
 			return "Steam refused the request";
 		}
 
-		string clean = Regex.Replace(WebUtility.HtmlDecode(TagRegex.Replace(message, " ")), @"\s+", " ").Trim();
+		string clean = WhitespaceRunRegex.Replace(HtmlEntities.Decode(TagRegex.Replace(message, " ")), " ").Trim();
 
 		return clean.Length > 300 ? clean[..300] + "…" : clean;
 	}

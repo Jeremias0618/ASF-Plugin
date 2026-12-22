@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using ASFBotSocial.Models;
@@ -38,6 +37,7 @@ internal static class OwnReviewsParser {
 	private static readonly Regex AwardTooltipRegex = new(@"data-tooltip-html=""(.*?)""", Opts);
 	private static readonly Regex AwardNameRegex = new(@"reaction_award_name"">(.*?)</div>", Opts);
 	private static readonly Regex AwardIconRegex = new(@"class=""review_award_icon""\s*src=""(https://[^""]+)""", Opts);
+	private static readonly Regex AwardContainerTailRegex = new(@"<div class=""review_award_ctn"".*", Opts);
 	private static readonly Regex TagRegex = new(@"<[^>]+>", Opts);
 	private static readonly Regex BreakRegex = new(@"<br\s*/?>", Opts);
 	private static readonly Regex BlockEndRegex = new(@"</(?:p|div|li|h\d|blockquote)>", Opts);
@@ -107,7 +107,7 @@ internal static class OwnReviewsParser {
 			int hrefStart = box.LastIndexOf("<a ", capsule.Index, StringComparison.OrdinalIgnoreCase);
 
 			if (hrefStart >= 0) {
-				Match app = AppHrefRegex.Match(box, hrefStart, Math.Min(400, box.Length - hrefStart));
+				Match app = AppHrefRegex.Match(box.Substring(hrefStart, Math.Min(400, box.Length - hrefStart)));
 
 				if (app.Success) {
 					appId = ParseUInt(app.Groups[1].Value) ?? 0;
@@ -231,7 +231,7 @@ internal static class OwnReviewsParser {
 		return new EditorState {
 			ReviewId = id.Groups[1].Value,
 			Recommended = votedUp.Groups[1].Value.Equals("true", StringComparison.OrdinalIgnoreCase),
-			Text = NormalizeNewlines(WebUtility.HtmlDecode(area.Groups[1].Value)),
+			Text = NormalizeNewlines(HtmlEntities.Decode(area.Groups[1].Value)),
 			ReceivedCompensation = ReceivedCompensationInputRegex.Match(html) is { Success: true } rc && rc.Value.Contains("checked", StringComparison.OrdinalIgnoreCase),
 			SavedHardwareId = hardware,
 		};
@@ -243,7 +243,7 @@ internal static class OwnReviewsParser {
 		string.Create(CultureInfo.InvariantCulture, $"https://steamcommunity.com/profiles/{steamId}/recommended/{appId}/");
 
 	private static (uint? Helpful, uint? Funny) ParseCounts(string headerHtml) {
-		string text = ToPlainText(Regex.Replace(headerHtml, @"<div class=""review_award_ctn"".*", "", Opts));
+		string text = ToPlainText(AwardContainerTailRegex.Replace(headerHtml, ""));
 		uint? helpful = null;
 		uint? funny = null;
 		Match h = HelpfulRegex.Match(text);
@@ -275,7 +275,7 @@ internal static class OwnReviewsParser {
 				continue;
 			}
 
-			string decoded = WebUtility.HtmlDecode(tooltip.Groups[1].Value);
+			string decoded = HtmlEntities.Decode(tooltip.Groups[1].Value);
 			Match name = AwardNameRegex.Match(decoded);
 
 			if (!name.Success) {
@@ -287,7 +287,7 @@ internal static class OwnReviewsParser {
 
 			awards.Add(new OwnReviewAward {
 				Id = id.Success ? ParseUInt(id.Groups[1].Value) : null,
-				Name = Clean(WebUtility.HtmlDecode(name.Groups[1].Value)) ?? "",
+				Name = Clean(HtmlEntities.Decode(name.Groups[1].Value)) ?? "",
 				IconUrl = icon.Success ? icon.Groups[1].Value : null,
 				Count = ParseUInt(block.Groups[2].Value),
 			});
@@ -352,7 +352,7 @@ internal static class OwnReviewsParser {
 			return null;
 		}
 
-		string cleaned = WhitespaceRegex.Replace(WebUtility.HtmlDecode(value), " ").Trim();
+		string cleaned = WhitespaceRegex.Replace(HtmlEntities.Decode(value), " ").Trim();
 
 		return cleaned.Length == 0 ? null : cleaned;
 	}
@@ -366,7 +366,7 @@ internal static class OwnReviewsParser {
 		string withoutScripts = ScriptStyleRegex.Replace(html, "");
 		string withBreaks = BlockEndRegex.Replace(BreakRegex.Replace(withoutScripts, "\n"), "\n");
 		string noTags = TagRegex.Replace(withBreaks, "");
-		string decoded = WebUtility.HtmlDecode(noTags).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+		string decoded = HtmlEntities.Decode(noTags).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 		StringBuilder builder = new(decoded.Length);
 
 		foreach (string line in decoded.Split('\n')) {

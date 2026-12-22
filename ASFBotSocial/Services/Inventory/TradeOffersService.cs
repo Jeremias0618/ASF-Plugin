@@ -13,6 +13,7 @@ namespace ASFBotSocial.Services;
 
 internal sealed class TradeOffersService {
 	private static readonly RateLimiter MutateLimiter = new(TimeSpan.FromSeconds(3));
+	private static readonly TimeSpan PartnerPersonaWait = TimeSpan.FromMilliseconds(1500);
 
 	public async Task<PendingTradeOffersResponse> ListPendingAsync(Bot bot, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
@@ -34,18 +35,23 @@ internal sealed class TradeOffersService {
 			withDescriptions: true
 		).ConfigureAwait(false);
 
-		List<TradeOfferView> offers = [];
+		List<TradeOffer> pendingReceived = received?.Where(IsPending).ToList() ?? [];
+		List<TradeOffer> pendingSent = sent?.Where(IsPending).ToList() ?? [];
+		FriendsCacheHandler? personas = FriendsCacheHandler.For(bot);
 
-		if (received != null) {
-			foreach (TradeOffer offer in received.Where(IsPending)) {
-				offers.Add(Map(bot, offer, isOurOffer: false));
-			}
+		if ((personas != null) && (pendingReceived.Count + pendingSent.Count > 0)) {
+			HashSet<ulong> partnerIds = [.. pendingReceived.Select(static o => o.OtherSteamID64), .. pendingSent.Select(static o => o.OtherSteamID64)];
+			await personas.EnsurePersonasAsync(bot, partnerIds, PartnerPersonaWait, cancellationToken).ConfigureAwait(false);
 		}
 
-		if (sent != null) {
-			foreach (TradeOffer offer in sent.Where(IsPending)) {
-				offers.Add(Map(bot, offer, isOurOffer: true));
-			}
+		List<TradeOfferView> offers = new(pendingReceived.Count + pendingSent.Count);
+
+		foreach (TradeOffer offer in pendingReceived) {
+			offers.Add(Map(personas, offer, isOurOffer: false));
+		}
+
+		foreach (TradeOffer offer in pendingSent) {
+			offers.Add(Map(personas, offer, isOurOffer: true));
 		}
 
 		offers.Sort(static (a, b) => {
@@ -124,10 +130,11 @@ internal sealed class TradeOffersService {
 		_ => 3,
 	};
 
-	private static TradeOfferView Map(Bot bot, TradeOffer offer, bool isOurOffer) {
+	private static TradeOfferView Map(FriendsCacheHandler? personas, TradeOffer offer, bool isOurOffer) {
 		ulong partnerId = offer.OtherSteamID64;
-		string partnerName = bot.SteamFriends.GetFriendPersonaName(partnerId) ?? partnerId.ToString();
-		string? avatarHash = ResolveAvatarHash(bot, partnerId);
+		FriendsCacheHandler.PersonaInfo? persona = personas?.GetPersona(partnerId);
+		string partnerName = string.IsNullOrWhiteSpace(persona?.Name) ? partnerId.ToString() : persona.Name;
+		string? avatarHash = persona?.AvatarHash;
 
 		string waitingFor = offer.State == ETradeOfferState.CreatedNeedsConfirmation
 			? "needs_confirmation"
@@ -182,21 +189,5 @@ internal sealed class TradeOffersService {
 		}
 
 		return "";
-	}
-
-	private static string? ResolveAvatarHash(Bot bot, ulong steamId) {
-		try {
-			byte[]? avatar = bot.SteamFriends.GetFriendAvatar(steamId);
-
-			if ((avatar == null) || (avatar.Length == 0) || avatar.All(static b => b == 0)) {
-				return null;
-			}
-
-			return Convert.ToHexStringLower(avatar);
-		} catch (Exception e) {
-			bot.ArchiLogger.LogGenericWarningException(e);
-
-			return null;
-		}
 	}
 }

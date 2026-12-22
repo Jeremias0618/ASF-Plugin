@@ -30,6 +30,7 @@ internal sealed class ASFBotSocialPlugin : IBotSteamClient, IBotConnection, IBot
 
 	public Task OnBotDestroy(Bot bot, CancellationToken cancellationToken = default) {
 		AchievementHandler.Unregister(bot);
+		FriendsCacheHandler.Unregister(bot);
 
 		return Task.CompletedTask;
 	}
@@ -38,6 +39,7 @@ internal sealed class ASFBotSocialPlugin : IBotSteamClient, IBotConnection, IBot
 
 	public Task OnBotDisconnected(Bot bot, EResult reason, CancellationToken cancellationToken = default) {
 		AchievementHandler.CancelPending(bot);
+		FriendsCacheHandler.ResetFor(bot);
 
 		return Task.CompletedTask;
 	}
@@ -45,9 +47,12 @@ internal sealed class ASFBotSocialPlugin : IBotSteamClient, IBotConnection, IBot
 	public Task OnBotSteamCallbacksInit(Bot bot, CallbackManager callbackManager, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
 	public Task<IReadOnlyCollection<ClientMsgHandler>?> OnBotSteamHandlersInit(Bot bot, CancellationToken cancellationToken = default) {
-		AchievementHandler handler = new(bot.BotName);
-		AchievementHandler.Register(bot, handler);
+		AchievementHandler achievements = new(bot.BotName);
+		AchievementHandler.Register(bot, achievements);
 
-		return Task.FromResult<IReadOnlyCollection<ClientMsgHandler>?>([handler]);
+		FriendsCacheHandler friends = new(bot.BotName);
+		FriendsCacheHandler.Register(bot, friends);
+
+		return Task.FromResult<IReadOnlyCollection<ClientMsgHandler>?>([achievements, friends]);
 	}
 }

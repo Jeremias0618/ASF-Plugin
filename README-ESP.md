@@ -44,7 +44,7 @@
 
 | Ruta | Rol | Versión |
 |------|-----|---------|
-| `ASFBotSocial/` | IPC JSON: amigos, comunidad, juegos, wishlist, transferencia de inventario, ofertas de intercambio | **1.1.51** |
+| `ASFBotSocial/` | IPC JSON: amigos, comunidad, juegos, wishlist, transferencia de inventario, ofertas de intercambio | **1.1.55** |
 
 Lo consume [ASF-ui](https://github.com/Jeremias0618/ASF-ui) en los modales sociales del bot (`/bot/:name/…`).
 
@@ -162,7 +162,7 @@ Auth: la misma que el IPC de ASF (`Authentication` / `IPCPassword`).
 | Área | Ejemplos |
 |------|----------|
 | Estado | `GET /Status` |
-| Amigos | `GET /Friends`, `POST /Friends/Add\|Remove` |
+| Amigos | `GET /Friends`, `POST /Friends/Add\|Remove` (`GET /Friends` responde `503` en lugar de una lista vacía mientras Steam no haya enviado la lista de amigos de la sesión actual) |
 | Comunidad | Groups, Followers, Curators, Reviews, SharedFiles |
 | Juegos | Library, Search, Stats, Achievements, Add, DiscoveryQueue |
 | Wishlist | List / Add / Remove / FollowAndAdd |
@@ -226,7 +226,7 @@ Cada GitHub Release se compila y verifica contra **un tag exacto** de ArchiSteam
 
 | Workflow | Disparador | Propósito |
 |----------|------------|-----------|
-| **Plugin CI** | push/PR a `main`/`develop` | Build Release contra el tag **exacto** de `ASFTargetVersion`, bind de ensamblado, carga smoke con ASF oficial (sin cuentas Steam), artefacto DLL |
+| **Plugin CI** | push/PR a `main`/`develop` | Build Release contra el tag **exacto** de `ASFTargetVersion`, bind de ensamblado, carga smoke con ASF oficial (sin cuentas Steam), auditoría de todos los tipos/miembros/campos que referencia la DLL contra el binario oficial **recortado** de ASF más pruebas con paquetes Steam simulados (cualquier referencia ausente hace fallar el build y bloquea la publicación), artefacto DLL |
 | **Update ASF target** | diario 06:00 UTC (01:00 Perú) + manual | Si hay un ASF estable **mayor** que el de `main`, abre **un** PR (`chore/asf-<versión>`). Una segunda ejecución informa la URL del PR y **no** hace force-push. Prereleases solo con `include_prereleases` / `force_version`. Diagnóstico: `dry_run`. |
 | **Release on version bump** | push a `main` (props de versión) + manual | Publicador principal: build del `GITHUB_SHA` → tag `vX.Y.Z` → `ASFBotSocial.zip`. Releases completos se validan (SHA + ZIP) y se omiten; incompletos fallan con error claro. |
 | **Plugin Release** | manual (tag obligatorio) | Solo recuperación (ya no publica por push de tags). Resuelve el tag **antes** del checkout. |

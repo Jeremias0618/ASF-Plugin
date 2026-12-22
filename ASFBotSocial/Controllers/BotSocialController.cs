@@ -147,7 +147,11 @@ public sealed class BotSocialController : ArchiController {
 		Dictionary<string, FriendsResponse> result = new(bots.Count, BotNameComparer);
 
 		foreach (Bot bot in bots) {
-			result[bot.BotName] = await Friends.ListAsync(bot, cancellationToken).ConfigureAwait(false);
+			try {
+				result[bot.BotName] = await Friends.ListAsync(bot, cancellationToken).ConfigureAwait(false);
+			} catch (FriendsUnavailableException e) {
+				return StatusCode((int) HttpStatusCode.ServiceUnavailable, new GenericResponse(false, $"{bot.BotName}: {e.Message}"));
+			}
 		}
 
 		return Ok(new GenericResponse<IReadOnlyDictionary<string, FriendsResponse>>(result));

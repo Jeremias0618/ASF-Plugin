@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ArchiSteamFarm.Core;
@@ -12,54 +11,69 @@ using SteamKit2.Internal;
 
 namespace ASFBotSocial.Services;
 
+internal sealed class FriendsUnavailableException(string message) : Exception(message);
+
 internal sealed class FriendsService {
+	private static readonly TimeSpan ListReadyWait = TimeSpan.FromSeconds(5);
+	private static readonly TimeSpan PersonaWait = TimeSpan.FromMilliseconds(1500);
+	private const int MaxPersonaRequestsPerList = 250;
+
 	private readonly RateLimiter rateLimiter = new();
 
+	/// <exception cref="FriendsUnavailableException">Steam has not delivered the friends list for this session yet.</exception>
 	public async Task<FriendsResponse> ListAsync(Bot bot, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 
-		int count = bot.SteamFriends.GetFriendCount();
-		List<FriendEntry> friends = new(Math.Max(0, count));
-		List<(ulong SteamId, EFriendRelationship Relationship)> requestQueue = [];
+		FriendsCacheHandler cache = FriendsCacheHandler.For(bot)
+			?? throw new FriendsUnavailableException("Friends cache is not initialized for this bot");
 
-		for (int i = 0; i < count; i++) {
-			ulong steamId = bot.SteamFriends.GetFriendByIndex(i);
-			EFriendRelationship relationship = bot.SteamFriends.GetFriendRelationship(steamId);
+		if (cache.UnavailableReason != null) {
+			throw new FriendsUnavailableException(cache.UnavailableReason);
+		}
 
+		if (!await cache.WaitUntilReadyAsync(ListReadyWait, cancellationToken).ConfigureAwait(false)) {
+			throw new FriendsUnavailableException("Friends list not received from Steam yet, retry shortly");
+		}
+
+		List<KeyValuePair<ulong, EFriendRelationship>> snapshot = cache.SnapshotRelationships();
+		List<ulong> needPersona = [];
+
+		foreach ((ulong steamId, EFriendRelationship relationship) in snapshot) {
+			if (needPersona.Count >= MaxPersonaRequestsPerList) {
+				break;
+			}
+
+			if (relationship is not (EFriendRelationship.Friend or EFriendRelationship.Blocked or EFriendRelationship.RequestInitiator or EFriendRelationship.RequestRecipient)) {
+				continue;
+			}
+
+			FriendsCacheHandler.PersonaInfo? persona = cache.GetPersona(steamId);
+
+			if ((persona == null) || string.IsNullOrEmpty(persona.Name) || !persona.HasState) {
+				needPersona.Add(steamId);
+			}
+		}
+
+		if (needPersona.Count > 0) {
+			await cache.EnsurePersonasAsync(bot, needPersona, PersonaWait, cancellationToken, requireState: true).ConfigureAwait(false);
+		}
+
+		List<FriendEntry> friends = new(snapshot.Count);
+		List<FriendEntry> sent = [];
+		List<FriendEntry> received = [];
+
+		foreach ((ulong steamId, EFriendRelationship relationship) in snapshot) {
 			switch (relationship) {
 				case EFriendRelationship.Friend:
 				case EFriendRelationship.Blocked:
-					friends.Add(MapEntry(bot, steamId, relationship));
+					friends.Add(MapEntry(cache, steamId, relationship));
 					break;
 				case EFriendRelationship.RequestInitiator:
-				case EFriendRelationship.RequestRecipient:
-					bot.SteamFriends.RequestFriendInfo(
-						steamId,
-						EClientPersonaStateFlag.PlayerName | EClientPersonaStateFlag.Presence
-					);
-					requestQueue.Add((steamId, relationship));
+					sent.Add(MapEntry(cache, steamId, relationship));
 					break;
-			}
-		}
-
-		// Give Steam a brief moment to fill persona names for pending requests.
-		if (requestQueue.Count > 0) {
-			try {
-				await Task.Delay(700, cancellationToken).ConfigureAwait(false);
-			} catch (OperationCanceledException) {
-				// Keep building with whatever names we already have.
-			}
-		}
-
-		List<FriendEntry> sent = new(requestQueue.Count);
-		List<FriendEntry> received = new(requestQueue.Count);
-
-		foreach ((ulong steamId, EFriendRelationship relationship) in requestQueue) {
-			FriendEntry entry = MapEntry(bot, steamId, relationship);
-			if (relationship == EFriendRelationship.RequestInitiator) {
-				sent.Add(entry);
-			} else {
-				received.Add(entry);
+				case EFriendRelationship.RequestRecipient:
+					received.Add(MapEntry(cache, steamId, relationship));
+					break;
 			}
 		}
 
@@ -191,8 +205,8 @@ internal sealed class FriendsService {
 			return (true, bodyRelationship == EFriendRelationship.None ? "RequestInitiator" : bodyRelationship.ToString());
 		}
 
-		// Fallback: legacy ClientAddFriend + wait for FriendsList callback.
-		bot.SteamFriends.AddFriend(new SteamID(steamId));
+		// Fallback: legacy ClientAddFriend + wait for FriendsList update.
+		FriendsCacheHandler.For(bot)?.SendLegacyAddFriend(steamId);
 
 		for (int attempt = 0; attempt < 5; attempt++) {
 			await Task.Delay(400).ConfigureAwait(false);
@@ -214,17 +228,15 @@ internal sealed class FriendsService {
 	private static bool IsActiveFriendRelationship(EFriendRelationship relationship) =>
 		relationship is EFriendRelationship.Friend or EFriendRelationship.RequestInitiator or EFriendRelationship.RequestRecipient;
 
-	private static FriendEntry MapEntry(Bot bot, ulong steamId, EFriendRelationship relationship) {
-		string? personaName = bot.SteamFriends.GetFriendPersonaName(steamId);
-		string name = string.IsNullOrWhiteSpace(personaName) ? steamId.ToString() : personaName.Trim();
-		EPersonaState personaState = bot.SteamFriends.GetFriendPersonaState(steamId);
+	private static FriendEntry MapEntry(FriendsCacheHandler cache, ulong steamId, EFriendRelationship relationship) {
+		FriendsCacheHandler.PersonaInfo? persona = cache.GetPersona(steamId);
 
 		return new FriendEntry {
 			SteamId = steamId.ToString(),
-			Name = name,
+			Name = string.IsNullOrWhiteSpace(persona?.Name) ? steamId.ToString() : persona.Name,
 			Relationship = relationship.ToString(),
-			AvatarHash = ResolveAvatarHash(bot, steamId),
-			PersonaState = personaState.ToString(),
+			AvatarHash = persona?.AvatarHash,
+			PersonaState = (persona?.State ?? EPersonaState.Offline).ToString(),
 		};
 	}
 
@@ -235,22 +247,6 @@ internal sealed class FriendsService {
 		}
 
 		return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-	}
-
-	private static string? ResolveAvatarHash(Bot bot, ulong steamId) {
-		try {
-			byte[]? avatar = bot.SteamFriends.GetFriendAvatar(steamId);
-
-			if ((avatar == null) || (avatar.Length == 0) || avatar.All(static b => b == 0)) {
-				return null;
-			}
-
-			return Convert.ToHexStringLower(avatar);
-		} catch (Exception e) {
-			bot.ArchiLogger.LogGenericWarningException(e);
-
-			return null;
-		}
 	}
 
 	private static int RelationshipSortKey(string relationship) => relationship switch {
