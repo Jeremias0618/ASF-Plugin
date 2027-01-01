@@ -3,7 +3,7 @@
 		<OutputType>Library</OutputType>
 		<AssemblyName>ASFBotSocial</AssemblyName>
 		<RootNamespace>ASFBotSocial</RootNamespace>
-		<Version>1.1.55</Version>
+		<Version>1.1.56</Version>
 		<Authors>Jeremias0618</Authors>
 		<Description>ASF plugin: friends, games, wishlist and inventory transfer IPC for ASF-ui Bot Social Hub.</Description>
 		<!-- ASFTargetVersion is defined once in Directory.Build.props -->
@@ -24,9 +24,9 @@
 	<ItemGroup>
 		<!-- Match ASF plugins: compile against host assemblies; ship only ASFBotSocial.dll. -->
 		<PackageReference Include="JetBrains.Annotations" Version="2025.2.4" PrivateAssets="all" />
-		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" IncludeAssets="compile" PrivateAssets="all" />
-		<PackageReference Include="SteamKit2" Version="4.0.0-beta.2" IncludeAssets="compile" PrivateAssets="all" />
-		<PackageReference Include="System.Composition.AttributedModel" Version="11.0.0" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="SteamKit2" Version="4.0.0-beta.3" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="System.Composition.AttributedModel" Version="11.0.1" IncludeAssets="compile" PrivateAssets="all" />
 	</ItemGroup>
 
 	<ItemGroup>
