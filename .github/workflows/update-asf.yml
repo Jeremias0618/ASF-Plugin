@@ -3,6 +3,10 @@ name: Update ASF target
 # Daily check against JustArchiNET/ArchiSteamFarm (06:00 UTC = 01:00 Peru).
 # Opens ONE PR when a newer stable release exists. If that PR/branch already exists,
 # reports its URL and exits without rewriting commits or force-pushing.
+# Shared plugin PackageReference versions are aligned from the exact ASF tag
+# Directory.Packages.props. Required packages (SteamKit2, Microsoft.AspNetCore.OpenApi,
+# System.Composition.AttributedModel) abort the update if ASF no longer defines them.
+# This workflow never approves or merges a PR.
 # Prereleases stay behind workflow_dispatch (include_prereleases / force_version).
 #
 # Auth (optional GitHub App so PR CI starts without "Approve workflows to run"):
@@ -162,9 +166,31 @@ jobs:
             exit 0
           fi
 
-          # dry_run: report only — no PR list / push / write credentials required beyond read.
+          run_package_sync() {
+            local dry="$1"
+            local summary="$2"
+            local -a cmd
+            if ! command -v pwsh >/dev/null 2>&1; then
+              echo "::error::pwsh is required to sync shared ASF package versions"
+              exit 1
+            fi
+            cmd=(pwsh -NoProfile -File .github/scripts/Sync-AsfSharedPackages.ps1)
+            cmd+=(-AsfVersion "$latest" -CsprojPath "ASFBotSocial/ASFBotSocial.csproj" -SummaryPath "$summary")
+            if [[ "$dry" == "true" ]]; then
+              cmd+=(-DryRun)
+            fi
+            "${cmd[@]}"
+          }
+
+          # dry_run: report only — no branch, commit, pull request, tag, or release.
           if [[ "$DRY_RUN" == "true" ]]; then
             echo "dry_run=true: would open PR chore/asf-${latest} (ASF ${current} → ${latest}, plugin patch bump from ${plugin})."
+            run_package_sync true /tmp/asf-package-sync.md
+            if [[ -n "$(git status --porcelain)" ]]; then
+              echo "::error::dry_run modified the working tree"
+              git status --porcelain
+              exit 1
+            fi
             echo "Skipping branch/PR creation."
             exit 0
           fi
@@ -214,6 +240,13 @@ jobs:
             sed -i "s|badge/ASF-${current}-|badge/ASF-${latest}-|g" "$f"
           done
 
+          run_package_sync false /tmp/asf-package-sync.md
+          if [[ ! -s /tmp/asf-package-sync.md ]]; then
+            echo "::error::Shared package sync did not write a summary"
+            exit 1
+          fi
+          pkg_summary="$(cat /tmp/asf-package-sync.md)"
+
           mapfile -t changed < <(git status --porcelain | awk '{print $2}')
           allow=(
             "Directory.Build.props"
@@ -245,12 +278,16 @@ jobs:
           ## Summary
           - Bump ASF target **${current} → ${latest}** ([ArchiSteamFarm ${latest}](https://github.com/JustArchiNET/ArchiSteamFarm/releases/tag/${latest})).
           - Bump plugin version **${plugin} → ${new_plugin}** so a matching GitHub Release can be published after merge.
+          - Align shared NuGet PackageReference versions with ASF \`Directory.Packages.props\` at tag \`${latest}\`.
+
+          ${pkg_summary}
 
           ## Notes
           - Single source of truth: \`Directory.Build.props\` → \`ASFTargetVersion\`.
           - CI must build + verify ASF bind + official ASF load smoke (\`Status\` HTTP 200) against tag \`${latest}\` before merge.
           - After merge, \`Release on version bump\` creates tag \`v${new_plugin}\` **only after** a green build and publishes \`ASFBotSocial.zip\` + \`asf-compatibility.json\`.
           - This PR must not modify \`.github/workflows\` (allowlisted files only).
+          - This workflow opens the PR only. It does not approve or merge it, including when CI fails.
           - If Plugin CI waits on **Approve workflows to run**, set variable \`ASF_UPDATER_APP_ID\` and secret \`ASF_UPDATER_APP_PRIVATE_KEY\` so checks start automatically.
 
           ## Test plan
